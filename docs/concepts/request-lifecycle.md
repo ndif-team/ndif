@@ -105,11 +105,12 @@ anyone is listening. Only then does the client POST — multipart, with the JSON
 envelope as the `data` form field and the block as the `blob` file.
 
 **3. API ingress.** `POST /request` (`src/ndif/services/api/app.py`
-`create_request`) runs three gates before it does any work:
+`create_request`) runs four gates, as dependencies, before it does any work:
 `require_ray_connection` (503 if the `ray:connected` Redis flag is absent),
+`validate_client_versions` (400 for a client below a configured minimum),
 `validate_request` (parse the envelope, verify the API key, stamp `email` and
-`tags` onto the request), and
-`validate_client_versions`. Then
+`tags` onto the request), and `require_runtime` (429 for a caller who is out of
+runtime). Then
 it reads the blob into `request.payload`, advances the request to `RECEIVED`,
 and `LPUSH`es the *pickled* request onto the Redis list named by
 `NDIF_QUEUE_KEY` (default `queue`). The `RECEIVED` response is what the HTTP call

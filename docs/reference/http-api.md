@@ -115,6 +115,7 @@ response.
 | 401 | Auth enabled and no key sent (`verify_api_key`) |
 | 403 | Well-formed key that isn't in the `keys` table (`verify_api_key`) |
 | 422 | `data` isn't valid JSON or doesn't validate as a `BackendRequestModel` (`validate_request`) |
+| 429 | The caller is out of runtime under the [runtime limit](../concepts/auth-and-limits.md#runtime-limit); `detail` says how long to wait (`require_runtime`) |
 | 500 | Anything unhandled (enqueue failure, provider error) — body is always `{"detail": "Internal server error."}` (`log_unhandled_exception`) |
 | 503 | Ray not connected (`require_ray_connection`), or auth enabled and Postgres unreachable (`verify_api_key`) |
 
@@ -337,8 +338,18 @@ not by the job path.
 **Response** — `200`:
 
 ```json
-{"email": "someone@example.com", "tags": ["trusted", "priority"]}
+{
+  "email": "someone@example.com",
+  "tags": ["trusted", "priority"],
+  "runtime_limit": {"minutes": 10, "per_minutes": 60, "remaining_minutes": 7.5}
+}
 ```
+
+`runtime_limit` is the caller's
+[runtime limit](../concepts/auth-and-limits.md#runtime-limit): `minutes` of model
+runtime every `per_minutes`, and how much of it is left now. `remaining_minutes`
+is negative for a caller who has overdrawn, and `/request` refuses them until it
+is back at zero. `null` is no limit.
 
 `tags` are the key's `user_tags` plus its user's. Three are meaningful to the
 server: `trusted`
@@ -348,7 +359,8 @@ deploy permission alone) and `priority` (jump the model's queue). See
 [auth-and-limits.md](../concepts/auth-and-limits.md).
 
 With auth enabled, a missing key (401) or an unknown one (403) is not an error
-here: `whoami` turns both into `{"email": null, "tags": []}`. A malformed key
+here: `whoami` turns both into `{"email": null, "tags": []}`, with no
+`runtime_limit`. A malformed key
 (not a UUID) is: it returns **400** with the same "Invalid API key format" detail
 as `/request`. A 503 (Postgres unreachable) also propagates. With auth disabled
 every call returns the empty answer.

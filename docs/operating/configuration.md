@@ -196,7 +196,7 @@ Postgres is the opposite: with the URL set but `asyncpg` not installed,
 
 The nnsight client stamps `nnsight-version` and `python-version` headers on every
 `POST /request`, and `src/ndif/services/api/versioning.py`
-`validate_client_versions` checks them once the request has been authenticated.
+`validate_client_versions` checks them before the request is authenticated.
 
 | Variable | Example | Unset or empty |
 |---|---|---|

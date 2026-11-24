@@ -79,6 +79,7 @@ Only the first `ERROR` is logged; a later one for the same request (see
 | Last stage | Where it failed | Look at |
 |---|---|---|
 | nothing | rejected before a request object existed: 401/400/403 auth, 422 bad envelope, 400 client version gate, 503 backend down — `api request rejected: <code>` | `ndif.api`; [Enable auth](enable-auth.md) |
+| none, with the `error` logged | refused by the API after the key was checked: the 429 of the [runtime limit](../concepts/auth-and-limits.md#runtime-limit) | `ndif.api`, `api request rejected: 429` |
 | `received` | never enqueued — the API failed between accepting and pushing to Redis | `ndif.api`, `api unhandled error` |
 | `queued` / `provisioning` / `deploying` | provisioning failed and every queued request for the model was errored | `ndif.queue.processor` |
 | `dispatched` | the handoff to the actor failed, or the job was killed or purged before the actor reported running | `ndif.queue.replica` |
