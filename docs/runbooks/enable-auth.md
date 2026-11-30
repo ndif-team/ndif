@@ -170,14 +170,18 @@ Grant `trusted` only to keys you would hand a shell on the model node;
 An untagged key's request runs in a separate runner process that holds a
 **weightless (meta) copy** of the model and drives the real one over a socket
 (`src/ndif/services/ray/sandbox/model.py` `SandboxModelDeployment.execute`). Reading
-and editing activations, `.save()`, `.source`, and generation all work. These do
-not:
+and editing activations, `.save()`, `.source`, generation, and `backward()` over
+activations and the block's own tensors all work. These do not:
 
 - reading or editing parameters directly (`module.weight`) — the runner's
   parameters are meta tensors. Saving anything derived from one fails at result
   upload with `Cannot copy out of meta tensor`; weight writes are silent no-ops;
-- gradients and `backward()`;
-- training loops in a session — optimizer steps update nothing.
+- gradients of the model's weights, `torch.autograd.grad`, and the other forms
+  of backward pass listed in
+  [Auth and limits](../concepts/auth-and-limits.md#the-trusted-flag);
+- training the model's parameters in a session — optimizer steps update nothing;
+- any request to a model that is not on a GPU, which fails with
+  `UntrustedOnCPUError`.
 
 Users who need those need a `trusted` key. What the runner's process separation
 covers, and what it does not, is in [Sandbox execution](../concepts/sandbox-execution.md).

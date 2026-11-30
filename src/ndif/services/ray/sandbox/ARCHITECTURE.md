@@ -1,20 +1,21 @@
 # The process sandbox
 
 Runs a request's **user intervention code** in a separate process from the
-**model**, driving the two in lockstep over a Unix socket. The model stays on the
-host GPU (weights never move); only the traced block — the arbitrary Python a user
-wrote inside `with model.trace(...)` — is shipped to a runner process and executed
-there.
+**model**, driving the two in lockstep over a Unix socket. The model stays in
+the actor (weights never move). Only the traced block, the arbitrary Python a
+user wrote inside `with model.trace(...)`, is shipped to a runner process and
+executed there. The activations the block reads and edits are not copied to it:
+the two processes share them as GPU memory.
 
-> **Isolation caveat.** Today the runner is just a separate OS process with almost
-> no hardening (no seccomp, rlimits, or filesystem jail). The exception is its
-> network: where the deployment sets `NDIF_SANDBOX_EGRESS`, a runner starts in a
-> network namespace of its own and reaches only an egress proxy
-> ([`egress.py`](egress.py)). What it gives
-> you is a *seam*: user code executes somewhere other than the model actor, with a
-> narrow socket protocol between them, and each request gets a fresh process so
-> nothing leaks between them. Hardening can be added behind that seam later
-> without touching the interleaving logic.
+> **Isolation caveat.** The runner is a separate OS process with almost no
+> hardening (no seccomp, rlimits, or filesystem jail). Its network is the
+> exception: where the deployment sets `NDIF_SANDBOX_EGRESS`, a runner starts in
+> a network namespace of its own and reaches only an egress proxy
+> ([`egress.py`](egress.py)). And the memory it shares with the actor is not
+> limited to the tensors it was handed: CUDA shares a whole allocation, and
+> PyTorch puts many tensors in each, so a runner can read and write whatever
+> else sits in an allocation it was given part of, the model's weights
+> included. See [Shared memory](#shared-memory).
 
 ---
 
@@ -28,7 +29,7 @@ execution out of the actor process while keeping the model where it is.
 The hard part is that the block and the forward pass are **interleaved**: nnsight
 lets user code read and edit a model's intermediate activations as the model runs
 (`hidden = model.layer.output`, `model.layer.output = ...`). So the two can't run
-independently — they take strict turns. The sandbox reproduces that turn-taking
+independently: they take strict turns. The sandbox reproduces that turn-taking
 across a process boundary.
 
 ---
@@ -37,18 +38,19 @@ across a process boundary.
 
 | File | Role |
 |------|------|
-| [`protocol.py`](protocol.py) | The wire: framing, one codec, `Channel`, and `Fanout` — one channel-shaped view over several peers that must agree. Knows nothing of what a message means. |
+| [`wire.py`](wire.py) | `Link`, one end of the socket: frames, one pickler that finds the tensors in a message, the table of tensors that have crossed, and receiving by type. |
+| [`share.py`](share.py) | Sharing one tensor's GPU memory with another process: `export` names it, `Opened.storage` opens it. |
 | [`messages.py`](messages.py) | The vocabulary: one class per message and per control request. Both ends import it. |
-| [`link.py`](link.py) | `Link` — one end of the conversation. It receives by type, hands messages that can arrive at any point to their handlers, and raises `ProtocolError` on anything else. |
-| [`model.py`](model.py) | `SandboxModelDeployment` — the actor. Loads the model (base class), owns the runner pool, and turns a runner failure into a client-facing error. Thin: it acquires a runner and hands it to a driver. |
-| [`host.py`](host.py) | Host-side plumbing: `spawn` a runner, the `Template` a pool forks its runners from, `Pool` that pre-warms runners and hands out a **fresh one per request** (stopped when done), `Sandbox` handle, and the host's `Connection`. |
+| [`autograd.py`](autograd.py) | Gradients across the socket: each process's half of the graph, joined where tensors cross. |
+| [`model.py`](model.py) | `SandboxModelDeployment`, the actor. Loads the model (base class), owns the runner pool, and turns a runner failure into a client-facing error. Thin: it acquires a runner and hands a link to a driver. |
+| [`host.py`](host.py) | Host-side plumbing: `spawn` a runner, the `Template` a pool forks its runners from, `Pool` that pre-warms runners and hands out a **fresh one per request** (stopped when done), and the `Sandbox` handle. |
 | [`egress.py`](egress.py) | A confined runner's network. Run as a script in front of the runner's command, it leaves the network (`leave_network`), opens the tunnel to the actor's `Door`, and becomes the runner. `Door` is the actor's end, which passes connections to the egress proxy and holds the certificates runners trust. |
-| [`driver.py`](driver.py) | `SandboxDriver` — the **host side** of a request: the request loop, the interleaved run, and a `MediatorProxy` per worker. Knows nothing of Ray, requests or actors, so anything holding a model and a socket can be a host — including a tensor-parallel shard. |
-| [`controls.py`](controls.py) | The host's handler for each control request (`.source`, an ad-hoc module call, `tracer.cache()`), in a table keyed by the request's type, and what a read needs on its way out and back (`compact`, `write_back`). |
-| [`runner.py`](runner.py) | The runner process (`python -m sandbox.runner <socket> <peers> <parent pid> runner\|template [model_key]`). Accepts a connection, receives the payload, and calls `execute.run`. Building a `Runner` calls `adapters.install` — **in the runner, never on the host**. In `template` mode it builds once and forks runners (`serve_template`). |
+| [`driver.py`](driver.py) | `SandboxDriver`, the **host side** of a request: the request loop, the interleaved run, and a `MediatorProxy` per worker. Knows nothing of Ray, requests or actors, so a test can be a host. |
+| [`controls.py`](controls.py) | The host's handler for each control request (`.source`, an ad-hoc module call, `tracer.cache()`, a backward pass), in a table keyed by the request's type. |
+| [`runner.py`](runner.py) | The runner process (`python -m sandbox.runner <socket> <parent pid> runner\|template [model_key]`). Accepts a connection, receives the payload, and calls `execute.run`. Building one calls `adapters.install`, **in the runner, never on the host**. In `template` mode it builds once and forks runners (`serve_template`). |
 | [`execute.py`](execute.py) | Runs one request **inside the runner**: deserialize the tracer, execute the block, send back what it saved or its traceback. |
-| [`worker.py`](worker.py) | `IPCInterleaver` — the **worker side** of the interleaver: the loop the host drives. |
-| [`adapters.py`](adapters.py) | The replacements for the nnsight methods that assume the model is local (patched `Mediator.event`, `IPCEnvoy`, `.source`, `tracer.cache()`, barriers), the refusal of backward passes, and `install`, which applies them. |
+| [`worker.py`](worker.py) | `IPCInterleaver`, the **worker side** of the interleaver: the loop the host drives. |
+| [`adapters.py`](adapters.py) | The replacements for the nnsight and torch methods that assume the model is local (patched `Mediator.event`, `IPCEnvoy`, `.source`, `tracer.cache()`, barriers, backward passes), and `install`, which applies them. |
 | [`meta.py`](meta.py) | The runner's weightless model and the unpickler that resolves a request's ids against it. |
 
 ```
@@ -56,36 +58,38 @@ across a process boundary.
         │  SandboxModelDeployment                                      │
         │    • model + weights on GPU                                  │
         │    • self.model.interleaver  ← real PyTorch hooks            │
-        │    • MediatorProxy per worker  (parent side)               │
+        │    • MediatorProxy per worker  (parent side)                 │
         └───────────────▲───────────────────────┬─────────────────────┘
-                        │  Unix socket (protocol.py, messages.py)
+                        │  Unix socket (wire.py, messages.py)
                         │  Resume / Park / Throw / Done / Interleave / …
+                        │  tensors: an id and where the memory is
         ┌───────────────┴───────────────────────▼─────────────────────┐
         │  runner process (meta model, no weights)                     │
         │    • execute.run: deserialize + execute the traced block     │
         │    • IPCInterleaver + worker greenlets  (worker side)        │
         └──────────────────────────────────────────────────────────────┘
+                 both map the same GPU memory for a shared tensor
 ```
 
 ---
 
 ## A request, end to end
 
-1. **Dispatch.** `run()` is inherited from `BaseModelDeployment` — a **template**
+1. **Dispatch.** `run()` is inherited from `BaseModelDeployment`: a **template**
    that responds `RUNNING`, drives `execute()` on a thread of its own **raced against
    the execution timeout and a cancel signal** (`kill_switch`), emits
    metrics/event logs, and does `cleanup`/`restart` plus the `COMPLETED`/`ERROR`
    responses. The sandbox overrides only the hooks that differ:
-   - `execute(request)` — the worker-thread body: if `request.trusted` it defers to
+   - `execute(request)`, the worker-thread body: if `request.trusted` it defers to
      the base (in-process, no sandbox); otherwise it drives a fresh runner (below).
    - `interrupt` (also `stop()` the runner), `format_error` (`RunnerError` → its
      pre-formatted text), `error_name` (`RunnerError` → the terminal exception's
      class name it carries, so telemetry records the real type on both paths,
      #280), `cleanup` (discard the runner too), `execution_scope`
-     (nothing — `Print` messages, not host stdout).
+     (nothing: `Print` messages, not host stdout).
 
-   On timeout/cancel the template calls `interrupt()`, which stops the runner —
-   closing the socket unblocks the host thread parked on `recv` — and then has
+   On timeout/cancel the template calls `interrupt()`, which stops the runner
+   (closing the socket unblocks the host thread parked on `recv`) and then has
    the base inject `SystemExit` into that thread (`kill_thread`), which stops a
    host thread busy driving the forward between messages. The injection lands
    at the thread's next bytecode boundary, which can come after the unblocked
@@ -94,20 +98,21 @@ across a process boundary.
    the late exception would fire in the next request's work and wedge the
    replica (#284); on its own thread it reaches this request or nothing.
 
-2. **Ship the payload.** `run_in_runner` acquires a warm runner from the `Pool`,
-   opens a `Connection`, and sends a `Payload` — the serialized tracer blob, plus
-   the few things the runner cannot ask a loaded model for (`compress`, `dtype`,
-   `seed`, `env`). That's the whole handoff; there's no bootstrap closure.
+2. **Ship the payload.** `run_in_runner` refuses a model that is not on a GPU
+   (`UntrustedOnCPUError`), acquires a warm runner from the `Pool`, opens a
+   `Link` to it, and sends a `Payload`: the serialized tracer blob, plus the few
+   things the runner cannot ask a loaded model for (`compress`, `dtype`, `env`).
+   That's the whole handoff; there's no bootstrap closure.
 
 3. **Runner executes.** The runner's `handle` receives the `Payload` and calls
    `execute.run`, which:
    - Deserializes the tracer with `IPCCloudUnpickler`. Persistent ids resolve
-     specially here: the **interleaver** → an `IPCInterleaver` bound to this socket;
+     specially here: the **interleaver** → an `IPCInterleaver` bound to this link;
      the **model, its modules and its tokenizer** → the runner's own *meta* build
      (structure, no weights), registered by `load_meta_model` at startup and
      re-registered per request by `set_env` when the request's env reshapes the
      tree; anything unknown → `None`. The weights live on the host and are never
-     touched here, so every activation still crosses the socket.
+     touched here.
    - Runs `tracer.execute(...)`. The block runs as a set of greenlet **workers**.
      Whenever the block calls the model, it hits `IPCEnvoy.interleave`.
 
@@ -125,8 +130,107 @@ across a process boundary.
    them (CPU-relocated), and sends the **bytes** in `End`.
 
 6. **Upload.** The host uploads those bytes as-is via `upload_bytes` (object store),
-   and responds `COMPLETED` with a presigned URL the client downloads — identical to
+   and responds `COMPLETED` with a presigned URL the client downloads, identical to
    the non-sandbox path, minus a pickle round-trip.
+
+---
+
+## Shared memory
+
+A tensor in a message does not cross as bytes. `Link` pickles every message with
+one pickler (`wire.Pickler`), which is handed each object in the message at any
+depth and sends, in place of a tensor, where the tensor's memory is
+(`Link.describe`). The other end builds a tensor over the same memory
+(`Link.rebuild`). No message has a field that describes a tensor, and nothing
+walks a value to find them.
+
+So a value the block reads **is** the forward's tensor:
+
+- An in-place edit (`model.layer.output[:] = 0`) is made on the host's memory
+  at that moment, whenever the block makes it. Nothing is detected, compared or
+  sent back.
+- A tensor the block gives the model (a swap, a module call's argument) is used
+  by the forward where the runner allocated it.
+- A tensor that came from the other end goes back as its id, and arrives as the
+  original object. A swap that re-packs a tuple it read hands the forward its
+  own tensors.
+
+### What crosses, by tensor
+
+| The tensor | What the other end gets |
+|---|---|
+| on a GPU, dense, not empty | a tensor over the same memory |
+| over the other end's own memory (the one it sent, or a view of it) | that tensor, or a view over its storage |
+| stored where one of the model's parameters or buffers is | a tensor over a **clone** of it |
+| anything else (on the CPU, sparse, empty, a subclass other than `Parameter`) | a copy |
+
+**The model's own tensors are never shared.** A value a block reads can hold a
+module's `weight` itself: the third argument of the `F.layer_norm` call inside
+a norm is one. An edit of it would stay in the model after the request. The
+host puts the storage address of every parameter and buffer in `Link.kept`
+(`controls.kept_by`, collected per request), and `describe` clones a tensor
+stored at one of them before it shares it. The block's edit lands on the clone
+and is lost, with no error. The comparison is by storage, so a slice or a
+transpose of a weight is covered. A tensor a module keeps as a plain attribute,
+not registered as a buffer, is not in the set.
+
+**A copy is one-way.** An edit of it stays in the process that made it. A copy
+that arrives on the host's CPU is moved to the model's device (`Link.home`),
+so a replacement the block built on the CPU can be used by the forward.
+
+### The table
+
+Each tensor that crosses gets an id, and each end of a link keeps a table of
+them:
+
+- `mine`: tensors of this process whose memory the other end has open. This
+  end keeps each one, and so its memory, until the other end says it has
+  dropped it.
+- `theirs`: tensors this end built over the other end's memory.
+
+When the last tensor over a piece of the other end's memory is dropped, a
+finalizer queues its id (`Link.dropped`), and the queue rides on that end's next
+message. The finalizer can run at any point, during a send included, so it only
+appends to the queue. The host therefore holds an activation exactly as long as
+the block can still use it, which is what the trusted path does too.
+
+The table belongs to the link, not to the process. Closing the link empties
+`mine`.
+
+### How the memory is shared
+
+[`share.py`](share.py) calls the CUDA driver directly. `export` asks the driver
+which allocation a storage sits in and for a handle to it, and what crosses is
+`(card, handle, offset, size)`. `Opened.storage` opens the allocation in the
+receiving process, once for all the tensors in it, and builds a storage over
+the piece. It is not `torch.multiprocessing`, whose sharing counts references
+across the two processes in a file both must update: a killed process never
+does, and the sender then keeps the memory for as long as it lives.
+
+Three things follow from sharing GPU memory:
+
+- **Each end synchronizes its GPUs before every message** (`Link.send`). A
+  kernel one process has queued on a shared tensor has to finish before the
+  other acts on it.
+- **CUDA shares a whole allocation.** PyTorch takes memory from the driver in
+  large blocks and places many tensors in each, so a process that opens one
+  can reach everything else in the block. That is the exposure in the caveat
+  at the top, and it is accepted.
+- **`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` cannot be set** for the
+  actor or the runner: memory from it cannot be shared by handle, and `export`
+  fails. A model actor runs with the default allocator, and `host.RUNNER_ENV`
+  does not pass the setting on.
+
+A model spread over several GPUs of one process shares on each: a runner opens
+a CUDA context on every card it is handed memory from.
+
+### A runner that dies
+
+A runner is killed with SIGKILL at the end of every request, and on a timeout
+or a cancel. The host's tensors are its own, so it loses nothing: it closes the
+link, which drops what the runner was holding. A tensor of the runner's that the
+forward is still using stays readable until the host drops it, and its memory
+goes back to the system when the host does.
 
 ---
 
@@ -136,7 +240,7 @@ This is the core. In stock nnsight ([`nnsight/.../interleaver.py`](../../../../.
 one `Interleaver` owns PyTorch hooks and a list of `Mediator`s. Each mediator runs
 one block of intervention code in a **greenlet** (the "worker"). The worker runs
 until it needs a value, then **parks** on a location; the model runs until it
-reaches that location, hands the value over, and the worker resumes — possibly
+reaches that location, hands the value over, and the worker resumes, possibly
 editing the value on the way back. Worker and model take strict turns on one
 thread, coordinated by greenlet switches.
 
@@ -144,7 +248,7 @@ The sandbox splits each `Mediator` **across the socket**:
 
 - The **worker greenlet stays in the runner.** Only the model is remote, so the
   socket boundary sits at the model↔mediator seam.
-- The **parent side moves to the host** as `MediatorProxy` — one per worker. The
+- The **parent side moves to the host** as `MediatorProxy`, one per worker. The
   proxy owns the occurrence counter, the `tracer.iter` pin, and the read/swap
   matching, and drives its worker over the socket instead of by greenlet switch.
 
@@ -152,9 +256,9 @@ Crucially, **`MediatorProxy` subclasses `Mediator` and reuses its `handle`
 unchanged.** All the intricate matching/iteration/relaxation logic is the real
 nnsight code. The proxy only overrides the two things that touch the boundary:
 
-- `adopt` — resolves the occurrence on each park the worker sends, into the
+- `adopt` resolves the occurrence on each park the worker sends, into the
   `Pending(event, provider, iteration, value)` shape `handle` expects.
-- `switch` — turns a greenlet hop into a `Resume`→`Park` exchange over the link
+- `switch` turns a greenlet hop into a `Resume`→`Park` exchange over the link
   (`resume`, the one place an exchange is spelled out).
 
 ### The exchange
@@ -163,34 +267,25 @@ nnsight code. The proxy only overrides the two things that touch the boundary:
 host: forward pass reaches location L, value V
         Interleaver.handle(L, V)  →  for each proxy: proxy.handle(L, V)   [real Mediator.handle]
             if this worker is parked on L at this occurrence:
-                proxy.switch(V)  ──Resume(id, V', pin)──▶  runner: worker.switch(V')
-                                                               worker reads V', maybe edits, parks again
-                     proxy.adopt(park) ◀──Park(id, park, E)──  runner sends the worker's next park
-            (E is V' if the block edited it in place, else None; the proxy writes E into V)
+                proxy.switch(V)  ──Resume(id, V, pin)──▶  runner: worker.switch(V)
+                                                              worker reads V, maybe edits it, parks again
+                     proxy.adopt(park) ◀──Park(id, park)──  runner sends the worker's next park
+            (an in-place edit of V was made on V's own memory: nothing comes back)
             (a swap's replacement rode back inside the park; the proxy substitutes it into V)
         returns the possibly-edited V into the forward pass
 ```
 
 - A **read** (`model.layer.output`) crosses only when the worker is resumed: the
-  value rides in `Resume`. Locations no worker is parked on never cross. What
-  crosses is `V'`, a compact copy of `V` (`controls.compact`): `torch.save`
-  writes a view's whole storage, and a read narrowed to one invoke's rows is a
-  view of the whole batch.
+  value rides in `Resume`, as ids and memory handles. Locations no worker is
+  parked on never cross.
 - A **swap** (`model.layer.output = x`) rides back in the worker's `Park` (its
   pending event carries the replacement); the proxy substitutes it.
-- An **in-place edit** (`model.layer.output[:] = 0`) was made to the runner's copy.
-  The runner keeps a copy of each read's tensors and, once the worker parks
-  again, runs `controls.write_back` against that copy. If it wrote anything, the
-  worker's value rides back in that `Park`, and the host runs the same
-  `write_back` on the tensors it served. Nothing is replaced, so the forward
-  keeps its own objects. A read the block only looks at sends nothing back.
-  An edit of a tensor stored where one of the model's parameters or buffers is
-  (`controls.kept_by`) is not written: the request fails with `WeightEditError`.
+- An **in-place edit** (`model.layer.output[:] = 0`) needs no message.
 - `Park(id, None)` means the worker finished.
 - After the run, `check_dangling` finds proxies still parked (workers that wanted
   something the run never delivered), classifies each as nnsight's
   `dangling_unwind` does, and sends `Throw` with the kind; the runner throws
-  `OutOfOrderError` into that worker — or warns, for an open-ended `tracer.iter`
+  `OutOfOrderError` into that worker, or warns, for an open-ended `tracer.iter`
   that outran the model, or raises the base barrier `ValueError`, for a
   `tracer.barrier()` round that could never release.
 - `tracer.stop()` in a worker raises `EarlyStopException`; the runner sends `Stop`,
@@ -208,8 +303,9 @@ Why one proxy **per** worker (not a single forwarder)? Two reasons:
    runner ships each worker's `batch_group` (its `[start, size]` rows) in the
    `Interleave` message; the host sets it on the proxy and registers the batcher on
    the interleaver, so nnsight's own `narrow`/`widen` pull *that worker's* rows out
-   of an activation on a read and stitch an edit back on a swap — inherently
-   per-worker.
+   of an activation on a read and stitch an edit back on a swap. A read is then a
+   view of the batch, and the runner's tensor is over those rows of the batch's
+   memory.
 
 ### Iteration authority lives on the host
 
@@ -258,9 +354,8 @@ the base checks, instruments its own copy into `interleaver.sourced` — the cop
 and ships the one-level reply shape, from which the runner builds another
 `IPCSource`: recursive source is IPCSource all the way down. On refusal (a
 submodule target, an assignment, a callable with no Python source) the host
-builds nothing and ships a `SourceRefused` carrying the base
-`SourceNotAvailable` wording, which the runner raises from the worker's own
-frame, exactly as the trusted path does — so neither the callable nor a whole
+builds nothing and ships a `SourceNotAvailable` with the base wording, which
+the runner raises from the worker's own frame, exactly as the trusted path does — so neither the callable nor a whole
 weighted submodule ever crosses the socket just to be refused.
 
 ### Barrier authority lives on the host too
@@ -294,6 +389,60 @@ So the counting moved to the host, beside the occurrence counter and the pin:
 
 ---
 
+---
+
+## Gradients
+
+Sharing a tensor's memory shares none of its graph: each process records only
+its own operations. The model's graph is on the host and the block's is in the
+runner, and [`autograd.py`](autograd.py) joins them where tensors cross, using
+the ids in the link's table.
+
+**In the runner**, a tensor that crosses and requires grad gets a `Boundary`
+attached in place, so it keeps its memory and can still be edited in place:
+
+- a value read from the model, when the host's tensor requires grad;
+- a value the block edited in place with something that requires grad, which
+  the runner notices on its next message (`RunnerGraph.changed`) and tells the
+  host about then.
+
+A gradient that arrives at a boundary belongs to the host, so the runner's
+backward stops there and reports it. A tensor the block made and sent to the
+model is kept as it is, with the ids its graph reaches. A read the block called
+`requires_grad_()` on is made a leaf on the host too.
+
+**On the host**, a tensor that arrives with a graph behind it gets a
+`FromRunner` attached in place. Its backward sends the gradient to the runner
+(`GradRequest`), which takes it through its own graph, stopping at boundaries,
+and answers with what arrived at each (`GradReply`).
+
+**A backward pass** (`adapters.run_backward`) runs the runner's half first, to
+the boundaries, and sends what arrived there in a `Backward` request. The host
+then runs **one** backward from those tensors (`controls.backward`), calling
+back into the runner at each `FromRunner`. One pass, and not turns between the
+two processes, because a host tensor whose gradient arrives along two paths
+would otherwise show half of it inside a `with loss.backward():` block. The
+host answers with what its leaves collected, which the runner adds to its own.
+
+**A backward block** (`with loss.backward():`) runs in the runner as one more
+worker. Reading or assigning `tensor.grad` in it parks on `grad.{id}`, the
+host hooks its tensor for that id (`HostGraph.watch`) and serves the gradient
+when its backward gets there: one exchange per read.
+
+**When a trace ends**, the runner drops the graphs behind the tensors it sent
+in that trace and the host drops the tensors it attached (`end_trace` on each).
+The two halves hold each other in a loop that neither process can free alone,
+and this is where it is cut. So a later backward can reach a value **read** in
+an earlier trace, and one that would have to go through an earlier trace's
+**edit** is refused (`autograd.STALE`). A backward between two traces of a
+session is the same request, sent as a message of its own.
+
+**Lifetime.** The boundary on a read holds the read's memory, so the host keeps
+its tensor for as long as a gradient can still arrive there, which can be long
+after the block dropped its own handle.
+
+---
+
 ## Saved values
 
 The non-sandbox path collects the block's `nnsight.save()`-marked locals and
@@ -308,18 +457,20 @@ The non-sandbox path collects the block's `nnsight.save()`-marked locals and
 
 ---
 
+---
+
 ## Why the adapters are installed only in the runner
 
-`adapters.install` rebinds `Mediator.event` and grafts `IPCEnvoy`'s overrides onto
-the base `Envoy` **process-wide**. On the host that would break the real model (its
-`interleave` would start forwarding to a socket instead of running the forward
-pass). So `runner.build` calls it, once, as a runner process starts, and nothing
-on the host does. Importing `adapters` changes nothing, so a test or a host-side module
-can import any sandbox module. This is also why the handoff is a plain `Payload`
-message rather than a pickled callable — the runner already knows to run
-`execute.run`.
+`adapters.install` rebinds `Mediator.event`, grafts `IPCEnvoy`'s overrides onto
+the base `Envoy`, and replaces torch's backward entry points, **process-wide**.
+On the host that would break the real model (its `interleave` would start
+forwarding to a socket instead of running the forward pass). So `runner.build`
+calls it, once, as a runner process starts, and nothing on the host does.
+Importing `adapters` changes nothing, so a test or a host-side module can import
+any sandbox module. This is also why the handoff is a plain `Payload` message
+rather than a pickled callable: the runner already knows to run `execute.run`.
 
-The runner runs as `python -m ndif.services.ray.sandbox.runner <socket> <peers> <parent pid> runner|template [model_key]`
+The runner runs as `python -m ndif.services.ray.sandbox.runner <socket> <parent pid> runner|template [model_key]`
 (with the repo root on `PYTHONPATH`), i.e. as a normal `ndif` submodule, so it can reuse ndif
 helpers rather than duplicate them: `execute.run` deserializes via nnsight's own
 `RequestModel.deserialize(..., unpickler=...)` (an unpickler hook
@@ -334,60 +485,34 @@ every envoy shares.
 
 ---
 
-## Driving more than one host
+## Limits
 
-`Fanout` (in [`protocol.py`](protocol.py)) presents `send`/`recv` over *several*
-peers: send goes to all of them, recv waits for all of them, checks they are asking
-the same thing, and returns one answer. `runner.py`'s `serve` builds one
-whenever a runner was given more than one peer.
-
-It exists for the tensor-parallel case, where the peers are ranks of one model
-rather than independent callers — `SandboxedTPModelActor` gives the whole group a
-single runner, and this is the barrier that makes it serve each worker once for
-the group rather than once per rank (see [`../tp/ARCHITECTURE.md`](../tp/ARCHITECTURE.md)). Two consequences follow from that and are the
-whole reason it is not just a loop:
-
-- **A worker is served once per serve, not once per rank.** The runner holds one
-  set of workers; resuming one per rank would run the user's block N times over.
-  Because `recv` collapses N arrivals into one message, the loop that drives the
-  workers — `while True: message = connection.recv()` — needs no changes at all.
-- **Ranks that stop agreeing are reported rather than waited on.** If one asks to
-  resume a worker while another finishes, they have already taken different paths
-  and the next collective either hangs or combines tensors computed from different
-  things. `RanksDiverged` names which peer disagreed, at the moment it becomes
-  knowable. The wait is bounded for the same reason: a genuinely diverged rank
-  never arrives, and a stall is a worse way to learn that.
-
-Whose value is returned is the first peer's. Where ranks hold pieces of a sharded
-tensor their values differ and one must be chosen; where the value was made whole
-before they sent it they are identical and the choice does not matter.
-
-Tested in `tests/test_fanout.py` with real sockets and scripted peers — no model,
-no GPUs, no server, which is the point: the ordering rules are cheaper to pin here
-than to discover from a hang on eight cards.
-
----
-
-## Current simplifications
-
-These are deliberately deferred (correctness-first, optimize later):
-
-- **No isolation** — the runner is an ordinary process, apart from its network
-  where `NDIF_SANDBOX_EGRESS` is set (see the top caveat).
-- **Device placement is host-side only** — assembled inputs and ad-hoc `Call` args
-  are moved onto the model's device on the host; activations otherwise cross as-is,
-  which assumes the runner shares the host's GPU (true on a single box).
-- **Gradients** — the runner refuses every backward pass (`Tensor.backward`,
-  `torch.autograd.backward`, `torch.autograd.grad`) with `adapters.NO_BACKWARD`,
-  pointing the user to trusted access: the model's graph is on the host, so a
-  backward here gets no gradients from it. `TestRemoteGradients` fails under
-  `-p conftest_untrusted`; it is the only part of the suite that does.
-- **exec_ms spans the whole run** — `ExecutionTimeMetric` / `GPUMemMetric` /
+- **Not a security boundary.** See the caveat at the top: no hardening beyond
+  the network, and whole GPU allocations are shared.
+- **GPU only.** A model on the CPU refuses untrusted requests
+  (`UntrustedOnCPUError`). There is no GPU memory to share.
+- **No tensor parallelism.** The model has to be in one process.
+- **The model's weights are out of reach.** A weight in a value the block reads
+  is a clone, an edit of it is lost, and its gradient is refused
+  (`autograd.WEIGHT`). `model.lm_head.weight` itself resolves to the runner's
+  meta parameter, which has a shape and no data.
+- **A tensor that is not on a GPU crosses as a copy**, so an in-place edit of
+  it does not reach the other process.
+- **Gradients.** Refused in the runner, each with a message:
+  `torch.autograd.grad`, `create_graph`, `inputs=`, a backward from several
+  tensors, a backward inside a backward block, a backward block outside a
+  trace, `register_hook` and `retain_grad()` on a value read from the model
+  (their hook would be on the runner's tensor, where the model's gradient
+  never arrives), a backward through an earlier trace's edit (`STALE`), and a
+  gradient that would have to reach a read as it was before a later in-place
+  edit of it (`EDITED`). Inside a backward block, `.grad` is served for tensors
+  the model has, read from it or given to it.
+- **Runner GPU memory is not capped.**
+- **exec_ms spans the whole run.** `ExecutionTimeMetric` / `GPUMemMetric` /
   `RequestResponseSizeMetric`, the structured `event()` logs, and the
-  `deserialize_ms` / `upload_ms` split are all emitted. After the template
-  refactor `exec_ms` covers the whole worker-thread body (deserialize + execute)
-  for **both** base and sandbox — so it overlaps `deserialize_ms` rather than
-  excluding it as the base did before.
+  `deserialize_ms` / `upload_ms` split are all emitted. `exec_ms` covers the
+  whole worker-thread body (deserialize + execute) for **both** base and
+  sandbox, so it overlaps `deserialize_ms`.
 
 ---
 
@@ -396,6 +521,10 @@ These are deliberately deferred (correctness-first, optimize later):
 The message catalog is [`messages.py`](messages.py): one class per message, with
 what it carries in its docstring. In brief:
 
-- **host → runner:** `Payload`, `Resume`, `Reply`, `Throw`, `CacheHit`, `Done`
-- **runner → host:** `Interleave`, `Park`, `Stop`, `Print`, `End`, `Failed`
-- **control requests, carried by a `Park`:** `Source`, `Call`, `Observe`
+- **host → runner:** `Payload`, `Resume`, `Reply`, `Throw`, `CacheHit`, `Done`, `GradRequest`
+- **runner → host:** `Interleave`, `Park`, `Stop`, `Print`, `End`, `Failed`, `GradReply`
+- **control requests, carried by a `Park`:** `Source`, `Call`, `Observe`, `Backward`
+
+Every message travels in an envelope with two more things: the ids of the
+other end's tensors that the sender has dropped, and the tensors whose graph
+the other end has to be told about (`Link.send`).

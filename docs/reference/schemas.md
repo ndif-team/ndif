@@ -50,10 +50,11 @@ key's user_tags plus its user's, overwriting a client value; with auth off, as
 sent, defaulting to `{"trusted"}`). Consumed by
 `src/ndif/services/ray/sandbox/model.py` `SandboxModelDeployment.execute`: `True`
 runs the block in the model actor process via `BaseModelDeployment.execute`;
-`False` hands it to a runner subprocess (`SandboxHost.run_in_runner`), which
-receives `(payload, compress, dtype, seed, env)` and drives the host's model over
-a Unix socket. A base `ModelActor` ignores the flag and runs everything
-in-process. Whether the *model* runs its own repo code is a field of the model
+`False` hands it to a runner subprocess (`SandboxModelDeployment.run_in_runner`),
+which receives a `Payload` of `(blob, compress, dtype, env)` and drives the host's
+model over a Unix socket; a model that is not on a GPU fails the request with
+`UntrustedOnCPUError` instead. A base `ModelActor` ignores the flag and runs
+everything in-process. Whether the *model* runs its own repo code is a field of the model
 key, not this flag. The full story,
 including what each path exposes, is in
 [auth-and-limits.md](../concepts/auth-and-limits.md) and

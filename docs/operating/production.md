@@ -59,14 +59,18 @@ walkthrough in [Enable auth](../runbooks/enable-auth.md).
 
 **Turning auth on changes behavior for every key without the `trusted` tag.**
 Such a request runs in the sandbox runner, against a weightless copy of the
-model, so it cannot read or edit weights, cannot take gradients (a `.grad`
-read fails), and therefore cannot train. Tell your users before you flip
+model, so it cannot read or edit weights, cannot take gradients of the weights,
+and cannot train the model's parameters. Backward passes over activations and the
+block's own tensors work, with some forms refused
+([Auth and Limits](../concepts/auth-and-limits.md#the-trusted-flag)). The model
+has to be on a GPU: on one that is not, the request fails with
+`UntrustedOnCPUError`. Tell your users before you flip
 it; see [Sandbox Execution](../concepts/sandbox-execution.md).
 
 ### The sandboxed actor class
 
 Auth decides *whether* a request is trusted. The **model actor class** decides
-whether that makes any difference. Only the sandbox actors run an untrusted
+whether that makes any difference. Only `SandboxModelActor` runs an untrusted
 request in a separate runner process; the base `ModelActor` runs every request
 in-process regardless of `trusted`.
 
@@ -77,21 +81,24 @@ The controller picks the class from `NDIF_MODEL_IMPORT_PATH`, falling back to
 `ControllerDeploymentArgs`). **Only the compose file sets it** (to
 `ndif.services.ray.sandbox.model.SandboxModelActor`, on the `ray` service). The
 published image and a from-source install run untrusted code in-process even
-with auth on, until you set one of:
+with auth on, until you set:
 
 | Variable | Value | For |
 |---|---|---|
-| `NDIF_MODEL_IMPORT_PATH` (or `NDIF_DEFAULT_MODEL_ACTOR_CLASS`) | `ndif.services.ray.sandbox.model.SandboxModelActor` | every replica |
-| `NDIF_TP_MODEL_ACTOR_CLASS` | `ndif.services.ray.tp.model.SandboxedTPModelActor` | tensor-parallel replicas, if TP is on |
+| `NDIF_MODEL_IMPORT_PATH` (or `NDIF_DEFAULT_MODEL_ACTOR_CLASS`) | `ndif.services.ray.sandbox.model.SandboxModelActor` | every replica that is not tensor-parallel |
 
-Set them on the `ray` service (the controller reads them). A tensor-parallel
-placement replaces the actor class, so `TPModelActor` would run untrusted code
-in-process. A per-deployment `actor_class` (`--actor-class`, `models.yaml`, the
+Set it on the `ray` service (the controller reads it). Tensor parallelism has
+no sandbox: a tensor-parallel placement replaces the actor class with
+`NDIF_TP_MODEL_ACTOR_CLASS`, and `ndif.services.ray.tp.model.TPModelActor`, the
+only tensor-parallel actor, runs every request in process, trusted or not. A
+per-deployment `actor_class` (`--actor-class`, `models.yaml`, the
 dashboard's deploy modal) also overrides the default — don't point one at the
 base `ModelActor` on a cluster that takes untrusted traffic.
 
 The sandbox is process separation, not a hardened jail: no seccomp, rlimits or
-filesystem isolation, and the runner runs as the same user as the actor. Its
+filesystem isolation, and the runner runs as the same user as the actor. The
+runner shares GPU memory with the actor, and can read and write whatever shares
+a CUDA allocation with a tensor it was given, the model's weights included. Its
 network is the host's unless you set `NDIF_SANDBOX_EGRESS`
 ([Configuration](configuration.md#confining-untrusted-code-to-an-egress-proxy)).
 Size your threat model accordingly.
@@ -302,8 +309,8 @@ durable volumes and retention policy for anything it needs to keep. See
 | # | Check | Where | Done when |
 |---|---|---|---|
 | 1 | `NDIF_POSTGRES_URL` set on the API, keys created, `trusted` and `trust_remote_code` granted deliberately | api | `GET /whoami` with a key returns your email; without one, `/request` 401s |
-| 2 | Model actor class is a sandbox actor: `NDIF_MODEL_IMPORT_PATH` (or `NDIF_DEFAULT_MODEL_ACTOR_CLASS`) = `ndif.services.ray.sandbox.model.SandboxModelActor`, and `NDIF_TP_MODEL_ACTOR_CLASS` = `ndif.services.ray.tp.model.SandboxedTPModelActor` if TP is on | ray | `ndif status --json-output` shows a sandbox `actor_class` on every replica |
-| 3 | Users told that untagged keys can no longer read weights, take gradients or train | — | — |
+| 2 | Model actor class is the sandbox actor: `NDIF_MODEL_IMPORT_PATH` (or `NDIF_DEFAULT_MODEL_ACTOR_CLASS`) = `ndif.services.ray.sandbox.model.SandboxModelActor`. A tensor-parallel replica (`NDIF_TP_MODEL_ACTOR_CLASS` set) has no sandbox and runs every request in process | ray | `ndif status --json-output` shows the sandbox `actor_class` on every replica that is not tensor-parallel |
+| 3 | Users told that untagged keys can no longer read weights, take gradients of the weights or train the model's parameters | — | — |
 | 4 | Postgres password is not `admin`, and the DB is not published | postgres | — |
 | 5 | `NDIF_DASHBOARD_DEV_MODE` removed; username, bcrypt hash, random session secret set | dashboard | The dashboard prompts for a login |
 | 6 | Object-store credentials replaced; bucket durable; lifecycle rule aborts incomplete multipart uploads | api, ray | — |

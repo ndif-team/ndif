@@ -46,7 +46,7 @@ the before/after of a change belongs in the commit message.
 
 **Big subsystems get a design doc.** `src/ndif/services/ray/sandbox/ARCHITECTURE.md`
 is the model: the interleaving split, a table of files, a diagram, and an explicit
-"current simplifications" section. If you build something with that much internal
+"Limits" section. If you build something with that much internal
 structure, write one next to the code and point the docstrings at it.
 
 ## Configuration and env vars

@@ -150,7 +150,7 @@ latest response is written to the object store as JSON instead and polled via
 Publishers include the queue's processor and replica workers, the dispatcher
 (when an operator kills a request), the model actor (`BaseModelDeployment.run`
 in `src/ndif/services/ray/deployments/modeling/base.py`), and the sandbox's
-stdout forwarder — the `on_log` callback `SandboxHost.run_in_runner` hands the
+stdout forwarder — the `on_log` callback `SandboxModelDeployment.run_in_runner` hands the
 driver, fired for each `Print` message the driver's link receives
 (`src/ndif/services/ray/sandbox/driver.py` `SandboxDriver.pump`). The API itself does *not* publish
 `RECEIVED` — it returns that response over HTTP.

@@ -128,8 +128,7 @@ hooks — `execute`, `execution_scope`, `interrupt`, `format_error`, `error_name
 
 `SandboxModelDeployment` (`src/ndif/services/ray/sandbox/model.py`) overrides
 all six, plus `restart` (which discards the request's runner before the actor
-is killed), to implement the untrusted path; the shared runner-side half lives in its
-`SandboxHost` mixin. Trusted requests fall through to the base and run
+is killed), to implement the untrusted path. Trusted requests fall through to the base and run
 in-process (`src/ndif/services/ray/sandbox/model.py`
 `SandboxModelDeployment.execute`). See [Model Actor](model-actor.md),
 [Sandbox Internals](sandbox-internals.md), and the sandbox's own
