@@ -37,9 +37,9 @@ returns only the gradients its leaves received in that backward and clears them
 Limits: ``torch.autograd.grad``, ``create_graph``, ``inputs=``, a backward from
 several tensors, and a backward inside a backward block are refused in the
 runner. Inside a backward block, ``.grad`` is served only for values read from
-the model. A backward whose graph reaches a value read in an earlier trace is
-refused because that trace's host graph has been released. Both ends keep their
-graphs until the trace ends.
+the model. A backward that reaches a value read in an earlier trace is refused
+(`RunnerGraph.expire`) because that trace's host graph has been released. Both
+ends keep their graphs until the trace ends.
 """
 
 from __future__ import annotations
@@ -55,6 +55,13 @@ from .messages import GradReply, GradRequest
 # ``adapters.run_backward`` replaces ``Tensor.grad`` during a backward block.
 autograd_backward = torch.autograd.backward
 GRAD = torch.Tensor.grad
+
+STALE_BACKWARD = (
+    "On the untrusted path, a backward must run in the trace whose values it "
+    "reaches: this one reaches a value read from the model in an earlier trace, "
+    "and that trace's half of the graph is gone. Compute the loss and call "
+    "backward() inside one trace."
+)
 
 
 # Traversal depth for ``nnsight.util.apply``: containers only on host -> runner,
@@ -104,7 +111,6 @@ class RunnerGraph:
             held = tensor
             if requires_grad:
                 leaf = tensor.requires_grad_(True)
-                leaf.ndif_crossing = True
                 held = leaf.clone()
                 self.leaf[crossing] = leaf
                 self.by_id[id(leaf)] = crossing
@@ -125,7 +131,6 @@ class RunnerGraph:
         for crossing, (requires_grad, _) in self.handed.items():
             held = self.held[crossing]
             if not requires_grad and held.requires_grad and held.is_leaf:
-                held.ndif_crossing = True
                 self.leaf[crossing] = held
                 adopted.append(crossing)
         return adopted
@@ -225,13 +230,6 @@ class RunnerGraph:
         reached = self.through(tensor, request.grad)
         self.link.send(GradReply([reached.get(c) for c in reaches]))
 
-    def local(self, tensor, gradient) -> "tuple[list, list]":
-        """Run the runner's half of a block-initiated backward.
-
-        Returns ``(crossings, grads)`` for the host to use as backward roots."""
-        reached = self.through(tensor, gradient)
-        return list(reached), list(reached.values())
-
     def restore(self, grads: dict) -> None:
         """Accumulate host leaf gradients from a backward into the matching
         runner leaves so ``t.grad`` reflects the total after backward."""
@@ -243,28 +241,15 @@ class RunnerGraph:
             else:
                 total.add_(grad)
 
+    def expire(self) -> None:
+        """Called when the trace ends and the host releases its half: a later
+        backward that reaches one of this trace's leaves is refused."""
 
+        def stale(grad):
+            raise NotImplementedError(STALE_BACKWARD)
 
-def earlier(tensor, current=frozenset()) -> bool:
-    """Return True if ``tensor``'s graph reaches a crossing leaf not in
-    ``current`` (a value read in an earlier trace whose host graph has been
-    released)."""
-
-    def stale(variable) -> bool:
-        return getattr(variable, "ndif_crossing", False) and id(variable) not in current
-
-    if tensor.grad_fn is None:
-        return stale(tensor)
-    seen, stack = set(), [tensor.grad_fn]
-    while stack:
-        node = stack.pop()
-        if node is None or node in seen:
-            continue
-        seen.add(node)
-        if stale(getattr(node, "variable", None)):  # AccumulateGrad
-            return True
-        stack.extend(next_node for next_node, _ in node.next_functions)
-    return False
+        for leaf in self.leaf.values():
+            leaf.register_hook(stale)
 
 
 # ---------------------------------------------------------------------- host
@@ -273,35 +258,34 @@ def earlier(tensor, current=frozenset()) -> bool:
 class FromRunner(torch.autograd.Function):
     """Host-side autograd node for a tensor sent from the runner.
 
-    Its inputs are the host tensors for the crossings reached by that runner
-    tensor; `backward` sends the incoming gradient back over the socket."""
+    Its inputs are the graph's anchor and the host tensors for the crossings
+    reached by that runner tensor; `backward` sends the incoming gradient back
+    over the socket and returns the runner's gradients for those crossings."""
 
     @staticmethod
-    def forward(ctx, value, graph, out, *inputs):
-        ctx.graph = graph
+    def forward(ctx, value, link, out, *inputs):
+        ctx.link = link
         ctx.out = out
-        ctx.count = len(inputs)
         return value.view_as(value)
 
     @staticmethod
     def backward(ctx, grad):
-        grads = ctx.graph.request(ctx.out, grad)
-        if ctx.count > len(grads):  # the anchor
-            grads = [None] + list(grads)
-        return (None, None, None, *grads)
+        reply = ctx.link.request(GradRequest(ctx.out, grad), GradReply)
+        # Nothing for `value`, `link`, `out` or the anchor.
+        return (None, None, None, None, *reply.grads)
 
 
 class HostGraph:
     """Host half of the autograd graph: tensors served under each crossing."""
 
-    def __init__(self) -> None:
-        self.link = None
+    def __init__(self, link) -> None:
+        self.link = link
         self.served: "dict[int, torch.Tensor]" = {}
         self.next_crossing = 0
-        # Grad-requiring dummy input attached when a runner tensor reaches no
-        # crossing (for example, one built only from the block's own
-        # parameters), so `FromRunner` stays in the host autograd graph.
-        self.anchor = None
+        # Grad-requiring dummy input of every `FromRunner`, so the node stays in
+        # the host autograd graph when none of its crossings requires grad (for
+        # example, a tensor built only from the block's own parameters).
+        self.anchor = torch.zeros((), requires_grad=True)
         # (interleaver, hooked crossings, hook handles) while `Backward` runs.
         self.watching = None
 
@@ -348,17 +332,9 @@ class HostGraph:
                 return tensor
             out, reaches = info
             inputs = [self.served[crossing] for crossing in reaches]
-            if not any(tensor.requires_grad for tensor in inputs):
-                if self.anchor is None:
-                    self.anchor = torch.zeros((), requires_grad=True)
-                inputs = [self.anchor, *inputs]
-            return FromRunner.apply(tensor, self, out, *inputs)
+            return FromRunner.apply(tensor, self.link, out, self.anchor, *inputs)
 
         return apply(value, link, torch.Tensor, SEND_DEPTH)
-
-    def request(self, out, grad) -> list:
-        reply = self.link.request(GradRequest(out, grad), GradReply)
-        return reply.grads
 
     def take(self) -> dict:
         """Return and clear gradients accumulated on served host leaves during
@@ -370,14 +346,6 @@ class HostGraph:
                 grads[crossing] = tensor.grad
                 tensor.grad = None
         return grads
-
-    def release(self) -> None:
-        """Clear references held for this trace.
-
-        A `FromRunner` context holds a reference back to this graph, forming a
-        cycle through autograd's C++ nodes that Python's GC cannot collect."""
-        self.served = {}
-        self.link = None
 
 
 def watch(interleaver, tensor, crossing, hooks: list) -> None:

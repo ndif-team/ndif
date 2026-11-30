@@ -212,11 +212,11 @@ def call(driver, proxy, request):
 def backward(driver, proxy, request):
     """Run the host's half of a backward started in the runner.
 
-    The runner has already backpropagated to the crossings in ``request.roots``
-    with gradients ``request.grads``. When ``request.worker`` is set (a backward
-    block), a `MediatorProxy` on this handler's own `Interleaver` drives it, and
-    `WatchGrad` hooks feed its ``.grad`` parks. Any `FromRunner` reached during
-    the host backward sends `GradRequest` back to the runner's pump.
+    The runner has already backpropagated to the crossings in ``request.grads``.
+    When ``request.worker`` is set (a backward block), a `MediatorProxy` on this
+    handler's own `Interleaver` drives it, and `WatchGrad` hooks feed its
+    ``.grad`` parks. Any `FromRunner` reached during the host backward sends
+    `GradRequest` back to the runner's pump.
     """
     from .driver import MediatorProxy  # driver imports this module
 
@@ -227,16 +227,18 @@ def backward(driver, proxy, request):
     block = None
     try:
         if request.worker is not None:
-            block = MediatorProxy(request.worker, proxy.link, driver, request.first)
+            first = graph.incoming(request.first, request.links)
+            block = MediatorProxy(request.worker, proxy.link, driver, first)
             interleaver.mediators = [block]
             block.settle_control()
-        roots = [graph.served[crossing] for crossing in request.roots]
+        roots = [graph.served[crossing] for crossing in request.grads]
+        grads = list(request.grads.values())
         # Single-threaded, matching nnsight's BackwardTracer: the `.grad` hooks
         # and `FromRunner` exchange with the runner over one socket, one
         # exchange at a time.
         with interleaver, torch.autograd.set_multithreading_enabled(False):
             if roots:
-                autograd_backward(roots, request.grads, retain_graph=request.retain_graph)
+                autograd_backward(roots, grads, retain_graph=request.retain_graph)
         if block is not None and block.alive:
             proxy.link.send(
                 Throw(block.id, str(block.pending), Dangling.OUT_OF_ORDER)

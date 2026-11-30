@@ -29,7 +29,7 @@ from nnsight.intervention.tracer import InterleavingTracer
 from nnsight.intervention.backward import BackwardTracer
 from nnsight.tracing.tracer import WithBlockNotFoundError, push_result
 
-from .autograd import RunnerGraph, autograd_backward, earlier
+from .autograd import RunnerGraph, autograd_backward
 from .messages import (
     Backward,
     Call,
@@ -124,6 +124,7 @@ class IPCEnvoy(Envoy):
             pass
         finally:
             self.interleaver.cancel()
+            self.interleaver.graph.expire()
         return result
 
     def __call__(self, *args, hook=False, **kwargs):
@@ -332,20 +333,12 @@ class IPCBackwardTracer(BackwardTracer):
         push_result(frame, block.lcls)
 
 
-STALE_BACKWARD = (
-    "On the untrusted path, a backward must run in the trace whose values it "
-    "reaches: this one reaches a value read from the model in an earlier trace, "
-    "and that trace's half of the graph is gone. Compute the loss and call "
-    "backward() inside one trace."
-)
-
-
 def run_backward(
     tensor, gradient=None, retain_graph=None, create_graph=False, inputs=None, block=None
 ):
     """Run a backward started by the block: runner half first, then host half.
 
-    `RunnerGraph.local` backpropagates through the runner's graph to the
+    `RunnerGraph.through` backpropagates through the runner's graph to the
     crossings. The trace worker then parks on a `Backward` control request
     carrying those gradients. The host (`controls.backward`) runs its half,
     calling back into the runner for each `FromRunner` node it reaches and
@@ -368,8 +361,6 @@ def run_backward(
                 "`with loss.backward():` outside a trace is not supported on the "
                 "untrusted path."
             )
-        if earlier(tensor):
-            raise NotImplementedError(STALE_BACKWARD)
         autograd_backward([tensor], None if gradient is None else [gradient],
                           retain_graph=retain_graph)
         return None
@@ -381,12 +372,11 @@ def run_backward(
         )
     # Include any requires_grad_() set since the last park as a leaf.
     graph.adopt()
-    if earlier(tensor, {id(leaf) for leaf in graph.leaf.values()}):
-        raise NotImplementedError(STALE_BACKWARD)
-    roots, grads = graph.local(tensor, gradient)
-    if not roots and block is None:
+    # Runner half: gradients for the crossings the loss reaches.
+    reached = graph.through(tensor, gradient)
+    if not reached and block is None:
         return None
-    worker = first = None
+    worker = first = links = None
     original = torch.Tensor.grad
     graph.backward = True
     try:
@@ -397,18 +387,10 @@ def run_backward(
             torch.Tensor.grad = grad_property(graph)
             # Run the block to its first park; that park rides inside `Backward`.
             block.start(interleaver)
-            first = block.pending
-            sent, infos = graph.outgoing(first)
-            if infos:
-                raise NotImplementedError(
-                    "On the untrusted path, the first statement of a "
-                    "`with loss.backward():` block cannot carry a tensor that "
-                    "requires grad."
-                )
-            first = sent
+            first, links = graph.outgoing(block.pending)
         graph.restore(
             getcurrent().parent.switch(
-                Backward(roots, grads, worker, first, retain_graph)
+                Backward(reached, worker, first, links, retain_graph)
             )
         )
     finally:

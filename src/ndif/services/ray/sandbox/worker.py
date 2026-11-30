@@ -32,7 +32,6 @@ from nnsight.intervention.interleaver import (
 )
 from nnsight.util import apply
 
-from .autograd import RunnerGraph
 from .controls import editable, write_back
 from .messages import (
     CacheHit,
@@ -62,9 +61,6 @@ class IPCInterleaver(Interleaver):
         # tracer.cache() caches, by id — the host observes on our behalf and ships
         # each kept value back as a CacheHit for us to record here.
         self.caches: dict[int, Cache] = {}
-        # Runner half of split autograd: received crossings and sent tensors
-        # (``autograd.RunnerGraph``).
-        self.graph = RunnerGraph(link)
 
     def instrument(self, envoy: Envoy) -> None:
         # This process only has meta modules — the forward runs on the host, so

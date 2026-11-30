@@ -425,8 +425,7 @@ class SandboxDriver:
         self._barriers = {}
         self.armed = set()
         # Per-trace graph, matching the runner (`adapters.IPCEnvoy.interleave`).
-        self.graph = HostGraph()
-        self.graph.link = link
+        self.graph = HostGraph(link)
         proxies = self._build_proxies(link, message.parks, message.batch_groups)
         interleaver.mediators = proxies
         result = None
@@ -458,7 +457,8 @@ class SandboxDriver:
             # Leave the interleaver clean so the next run starts fresh.
             interleaver.mediators = []
             interleaver.batcher = None
-            self.graph.release()
+            # Drops the served forward tensors and the graph behind them.
+            self.graph = None
         try:
             link.send(Done(result))
         except OSError:

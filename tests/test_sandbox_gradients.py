@@ -246,6 +246,25 @@ def steer_a_keyword_input(llama, backend):
     return out
 
 
+def call_a_module_first_in_a_backward_block(model, backend):
+    # The backward block's first statement is a module call whose argument
+    # requires grad, so the block's first park carries that tensor. A later
+    # backward through the call's result must reach the argument.
+    out = None
+    with model.trace(PROMPT, backend=backend):
+        out = nnsight.save({})
+        late = model.transformer.h[2].output
+        late.requires_grad_(True)
+        scale = torch.full(late.shape, 2.0, requires_grad=True)
+        loss = model.output.logits.sum()
+        with loss.backward():
+            normed = model.transformer.ln_f(scale * scale)
+            out["late_grad"] = late.grad
+        (normed * normed).sum().backward()
+        out["scale_grad"] = scale.grad
+    return out
+
+
 @pytest.mark.parametrize(
     "block",
     [
@@ -259,6 +278,7 @@ def steer_a_keyword_input(llama, backend):
         batched_invokes,
         second_backward_through_a_swapped_read,
         reset_grad_between_backwards,
+        call_a_module_first_in_a_backward_block,
     ],
     ids=lambda block: block.__name__,
 )
@@ -321,6 +341,25 @@ def test_a_backward_in_a_later_trace_is_refused(model):
     assert "earlier trace" in str(refusal(model, block))
 
 
+def test_a_backward_through_an_earlier_traces_edit_is_refused(model):
+    # The loss reaches the first trace's value only through a tensor the second
+    # trace sent to the host, so the runner's own half of the loss never sees it.
+    def block(model, backend):
+        with model.session(backend=backend):
+            vector = torch.full((768,), 0.2, requires_grad=True)
+            with model.trace(PROMPT):
+                hidden = model.transformer.h[0].output
+                hidden[:] = hidden + vector
+                kept = (model.transformer.h[1].output * 2.0).save()
+            with model.trace(PROMPT):
+                hidden = model.transformer.h[1].output
+                model.transformer.h[1].output = hidden + kept
+                model.output.logits[0, -1].logsumexp(-1).backward()
+            nnsight.save(vector.grad)
+
+    assert "earlier trace" in str(refusal(model, block))
+
+
 def test_a_backward_inside_a_backward_block_is_refused(model):
     def block(model, backend):
         with model.trace(PROMPT, backend=backend):
@@ -335,8 +374,8 @@ def test_a_backward_inside_a_backward_block_is_refused(model):
 
 
 def test_no_host_graph_outlives_its_request(model):
-    # `FromRunner` contexts reference their `HostGraph`; steering creates one,
-    # and the cycle must not keep served forward tensors alive after the run.
+    # Steering creates a `FromRunner` node; nothing it holds may keep the served
+    # forward tensors alive after the run.
     untrusted(model, steering_vector)
     gc.collect()
     assert not [o for o in gc.get_objects() if type(o) is HostGraph and o.served]

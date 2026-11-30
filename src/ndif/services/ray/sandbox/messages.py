@@ -268,16 +268,16 @@ class SourceRefused:
 class Backward(Control):
     """Control request: run the host's half of a backward started in the runner.
 
-    ``roots`` are crossing ids and ``grads`` are their gradients from the
-    runner's half. For a backward block (``with loss.backward():``), ``worker``
-    is the block's runner worker id and ``first`` is its first park; for a bare
-    ``backward()``, ``worker`` is ``None``.
+    ``grads`` maps each crossing the runner's half reached to its gradient. For a
+    backward block (``with loss.backward():``), ``worker`` is the block's runner
+    worker id, ``first`` is its first park and ``links`` is that park's
+    `Park.links`; for a bare ``backward()``, ``worker`` is ``None``.
     """
 
-    roots: list
-    grads: list
+    grads: dict
     worker: Optional[int] = None
     first: Any = None
+    links: Any = None
     retain_graph: Optional[bool] = None
 
 

@@ -113,10 +113,10 @@ ends.
 | `Throw` (a `Dangling` kind) | h→r | `SandboxDriver.check_dangling` | `IPCInterleaver.throw` |
 | `CacheHit` | h→r | `ShippingCache._record` | `IPCInterleaver.record`, wherever the runner is waiting |
 | `Done` | h→r | `SandboxDriver.interleave` | ends `pump` |
-| `GradRequest` | h→r | `FromRunner.backward` → `HostGraph.request` | `pump` → `RunnerGraph.answer` |
+| `GradRequest` | h→r | `FromRunner.backward` | `pump` → `RunnerGraph.answer` |
 | `Interleave` | r→h | `IPCEnvoy.interleave` | `SandboxDriver.interleave` |
 | `Park` | r→h | `pump` | `MediatorProxy.resume` → `HostGraph.mirror`, `HostGraph.incoming`, `write_back`, `adopt` |
-| `GradReply` | r→h | `RunnerGraph.answer` | `HostGraph.request` |
+| `GradReply` | r→h | `RunnerGraph.answer` | `FromRunner.backward` |
 | `Stop` | r→h | `pump` on `tracer.stop()` | `MediatorProxy.resume` raises `EarlyStopException` |
 | `Print` | r→h | `Writer.write` (runner.py) | the host link's `always` → `Status.LOG` |
 | `End` | r→h | `execute.run` | `pump` returns the blob |
@@ -492,10 +492,12 @@ calls.
 - **Runner to host.** When a swap, an in-place edit, or a module call's
   argument requires grad, `RunnerGraph.outgoing` detaches it and records the
   crossings its graph reaches. `HostGraph.incoming` wraps it in a `FromRunner`
-  node taking those crossings' host tensors as inputs. When the host's backward
-  reaches `FromRunner`, it sends the incoming gradient in a `GradRequest`; the
-  runner backpropagates it through its own graph, accumulating into the block's
-  own parameters, and returns the crossing gradients in a `GradReply`.
+  node taking those crossings' host tensors as inputs, plus the graph's anchor,
+  a grad-requiring dummy that keeps the node in the host's graph when none of
+  them requires grad. When the host's backward reaches `FromRunner`, it sends
+  the incoming gradient in a `GradRequest`; the runner backpropagates it through
+  its own graph, accumulating into the block's own parameters, and returns the
+  crossing gradients in a `GradReply`.
 - **Backward started in the runner.** `adapters.run_backward` backpropagates
   the loss through the runner's graph to the crossings and parks the trace's
   worker on a `Backward` control request carrying those gradients. The host
@@ -518,9 +520,9 @@ socket round trip carrying an activation-sized gradient (so steering every
 layer adds one round trip per layer). Both ends retain their graphs until the
 trace ends: the runner uses `retain_graph=True` because a later `GradRequest`
 can traverse the same nodes. When the trace finishes, `SandboxDriver.interleave`
-calls `HostGraph.release` to break the cycle between `FromRunner` contexts and
-their graph, which Python's garbage collector cannot collect through autograd's
-C++ nodes.
+drops its `HostGraph`, and with it the served tensors and the graph behind them,
+and `RunnerGraph.expire` hooks the runner's leaves so that a later backward
+reaching one of them is refused (`STALE_BACKWARD`).
 
 **Numerics.** When each of the block's tensors gets its whole gradient in one
 pass (the runner's half of the backward, or one `FromRunner` call back), the
@@ -548,9 +550,8 @@ path today:
   (`src/ndif/services/ray/sandbox/adapters.py`): `torch.autograd.grad`
   (`NO_BACKWARD`), `create_graph`, `inputs=`, a backward from several tensors at
   once, a backward inside a `with loss.backward():` block, that block outside a
-  trace, a first statement in that block carrying a grad-requiring tensor, and a
-  backward reaching a value read in an earlier trace of a session
-  (`STALE_BACKWARD`), whose host graph has been released.
+  trace, and a backward reaching a value read in an earlier trace of a session
+  (`STALE_BACKWARD` in `autograd.py`), whose host graph has been released.
 - **Inside a backward block, `.grad` is served only for values read from the
   model.** The gradient of a tensor the block created is complete only after the
   host's backward finishes, so it must be read after the block.
