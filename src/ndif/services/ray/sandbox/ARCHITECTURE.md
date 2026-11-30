@@ -232,6 +232,17 @@ link, which drops what the runner was holding. A tensor of the runner's that the
 forward is still using stays readable until the host drops it, and its memory
 goes back to the system when the host does.
 
+**When the host frees what it shared depends on how the request ended.** A
+runner synchronizes its GPUs before every message, so one that has sent `End`
+or `Failed` has no work outstanding on the host's tensors, and the host closes
+the link at once. A request that ended any other way (a timeout, a cancel, a
+runner that died, a failure on the host) can leave kernels queued in the runner
+that write to those tensors, and they stop only when the runner's CUDA context
+is torn down, which is part of its exit. So `run_in_runner` kills the runner
+and waits for it to be gone (`Sandbox.wait`, 160 to 260 ms on A100s, bounded
+at `model.RUNNER_EXIT_SECONDS`) before it closes the link. Without the wait, a
+late write could land in memory the next request had been given.
+
 ---
 
 ## Interleaving: the split interleaver

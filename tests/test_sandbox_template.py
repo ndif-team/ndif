@@ -100,6 +100,16 @@ def test_stop_kills_a_forked_runner(template):
     assert not os.path.exists(sandbox.path)
 
 
+def test_wait_says_when_a_stopped_runner_has_exited(template, model):
+    # Both kinds of runner: one the template forked, and one started from nothing.
+    for sandbox in (template.fork(), host.spawn(model_key=model.to_model_key())):
+        pid = sandbox.process if sandbox.template is not None else sandbox.process.pid
+        assert not sandbox.wait(0.0)
+        sandbox.stop()
+        assert sandbox.wait(5.0)
+        assert not host.running(pid)
+
+
 def test_closing_the_template_ends_its_runners(model):
     template = host.Template(model_key=model.to_model_key())
     sandbox = template.fork()

@@ -15,6 +15,7 @@ needs the model on a GPU. A model on the CPU refuses it (`UntrustedOnCPUError`).
 """
 
 import contextlib
+import logging
 import os
 import threading
 from typing import TYPE_CHECKING, Any, Dict, Optional
@@ -31,6 +32,14 @@ from .messages import Payload
 
 if TYPE_CHECKING:
     from ....common.schema.request import BackendRequestModel
+
+logger = logging.getLogger("ndif.modeling")
+
+# How long a request that ended without its runner's word waits for the runner
+# to exit before this actor frees the memory the two shared. A killed runner is
+# gone in 160 to 260 ms (measured on A100s). Bounded, because a process stuck
+# in the kernel cannot be waited out, and the replica has to go on serving.
+RUNNER_EXIT_SECONDS = 5.0
 
 
 # How many runners to keep pre-warmed per model actor.
@@ -91,6 +100,10 @@ class SandboxModelDeployment(BaseModelDeployment):
         sandbox = self.pool.acquire()
         self.execution_sandbox = sandbox
         link = sandbox.connection()
+        # Whether the runner said the request was over, with `End` or with
+        # `Failed`. It synchronizes its GPUs before it sends either, so it has
+        # no work outstanding on the memory it shares with this actor.
+        settled = False
         try:
             # The dtype rides along because the runner has no *loaded* model to
             # ask, and runs the block under the same autocast bracket this actor
@@ -109,8 +122,25 @@ class SandboxModelDeployment(BaseModelDeployment):
                 # goes. Here it is this request's client.
                 on_log=lambda text: request.respond(Status.LOG, text),
             )
-            return driver.pump(link)
+            result = driver.pump(link)
+            settled = True
+            return result
+        except RunnerError:
+            settled = True
+            raise
         finally:
+            if not settled:
+                # A timeout, a cancel, a runner that died, or a failure on this
+                # side. The runner can have kernels queued that write to this
+                # actor's tensors, and closing the link frees them for reuse:
+                # a late write would land in another request's values. So the
+                # runner is killed and gone first.
+                sandbox.stop()
+                if not sandbox.wait(RUNNER_EXIT_SECONDS):
+                    logger.warning(
+                        "sandbox: a killed runner had not exited after "
+                        f"{RUNNER_EXIT_SECONDS:.0f} s; freeing the memory it shared anyway"
+                    )
             # Also lets go of every tensor the runner was holding.
             link.close()
 
@@ -186,8 +216,9 @@ class SandboxModelDeployment(BaseModelDeployment):
         if self.execution_sandbox is not None:
             self.execution_sandbox.stop()
         super().interrupt()
-        # `stop` does not wait for the runner to exit, and the host thread is
-        # inside the forward until it sees the socket close. The next request
+        # `stop` does not wait for the runner to exit (the request's own thread
+        # does, in `run_in_runner`), and the host thread is inside the forward
+        # until it sees the socket close. The next request
         # must not start on this model before that thread has left it:
         # unwinding late, it cancels the next request's workers, whose saves
         # are then missing from a result that reports success. Bounded,

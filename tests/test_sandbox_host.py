@@ -82,6 +82,96 @@ def test_a_request_runs_through_the_pool_and_its_prints_reach_the_client(model):
     assert (Status.LOG, "from the block") in responses
 
 
+def cut_short(model, monkeypatch):
+    """Run a request whose runner is stopped mid-block, as a timeout or a cancel
+    stops it. Returns whether the runner was still running each time the actor
+    closed its link, which is when it frees the memory the two shared."""
+    import threading
+    import time
+
+    from ndif.services.ray.sandbox import host
+    from ndif.services.ray.sandbox.wire import Link
+
+    capture = Capture()
+    with model.trace(PROMPT, backend=capture):
+        import time as clock
+
+        kept = [model.transformer.h[layer].output for layer in range(4)]
+        clock.sleep(60)
+
+    deployment = deployment_for(model)
+    stopped = {}
+    running_at_close = []
+    close = Link.close
+
+    def watched(link):
+        if "pid" in stopped:
+            running_at_close.append(host.running(stopped["pid"]))
+        close(link)
+
+    def stop():
+        # Once the request has its runner, and the block has had time to read
+        # its four values and reach the sleep.
+        while deployment.execution_sandbox is None:
+            time.sleep(0.05)
+        time.sleep(3.0)
+        sandbox = deployment.execution_sandbox
+        stopped["pid"] = sandbox.process if sandbox.template is not None else sandbox.process.pid
+        sandbox.stop()  # what `interrupt` does
+
+    monkeypatch.setattr(Link, "close", watched)
+    threading.Thread(target=stop, daemon=True).start()
+    try:
+        with pytest.raises(ConnectionError):
+            deployment.run_in_runner(request_for(capture.blob, []))
+    finally:
+        model.interleaver.cancel()
+        deployment.discard_sandbox()
+        deployment.close()
+    return running_at_close
+
+
+def test_a_request_cut_short_frees_shared_memory_only_once_its_runner_has_exited(
+    model, monkeypatch
+):
+    # A killed runner can still have kernels queued that write to this process's
+    # tensors until its CUDA context is gone, which is part of its exit. Closing
+    # the link frees those tensors for the next request to reuse.
+    assert cut_short(model, monkeypatch) == [False]
+
+
+def test_a_request_the_runner_ended_itself_does_not_wait_for_its_exit(model, monkeypatch):
+    # `End` and `Failed` are each sent after the runner has synchronized its
+    # GPUs, so neither a finished block nor one that raised costs the wait.
+    from ndif.services.ray.sandbox import host
+    from ndif.services.ray.sandbox.driver import RunnerError
+
+    waits = []
+    monkeypatch.setattr(
+        host.Sandbox, "wait", lambda self, timeout=5.0: waits.append(timeout) or True
+    )
+
+    finished = Capture()
+    with model.trace(PROMPT, backend=finished):
+        hidden = model.transformer.h[5].output.save()
+    raised = Capture()
+    with model.trace(PROMPT, backend=raised):
+        hidden = model.transformer.h[5].output.save()
+        raise ValueError("from the block")
+
+    deployment = deployment_for(model)
+    try:
+        deployment.run_in_runner(request_for(finished.blob, []))
+        deployment.discard_sandbox()
+        with pytest.raises(RunnerError, match="from the block"):
+            deployment.run_in_runner(request_for(raised.blob, []))
+    finally:
+        model.interleaver.cancel()
+        deployment.discard_sandbox()
+        deployment.close()
+    assert waits == []
+
+
 def test_a_parked_replica_keeps_no_runners_and_serves_again_once_restored(
     model, monkeypatch
 ):

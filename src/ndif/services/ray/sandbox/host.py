@@ -104,6 +104,7 @@ class Sandbox:
         Its exit takes ~150 ms, which is the CUDA context being torn down, and the
         actor stops a request's runner before it answers the request. SIGKILL
         rather than SIGTERM, because the block may have installed a handler.
+        `wait` is for the caller that needs the exit to have happened.
         """
         if self.template is not None:
             self.template.kill(self.process)
@@ -114,6 +115,22 @@ class Sandbox:
             os.remove(self.path)
         except FileNotFoundError:
             pass
+
+    def wait(self, timeout: float = 5.0) -> bool:
+        """Whether the runner has exited, waiting up to ``timeout`` seconds.
+
+        A killed runner's GPU work ends when its CUDA context is torn down,
+        which is part of its exit. Until then a kernel it had queued can still
+        write to memory it shares with this process, so a caller that is about
+        to free such memory waits here first.
+        """
+        pid = self.process if self.template is not None else self.process.pid
+        deadline = time.monotonic() + timeout
+        while running(pid):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.005)
+        return True
 
 
 def socket_path() -> str:

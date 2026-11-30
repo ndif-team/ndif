@@ -227,7 +227,10 @@ takes a warm one (making one inline after 30s if none is ready) and tops the poo
 back up. **There is no release-back-to-pool** — the caller owns the process and
 must `stop()` it. `Sandbox.stop` SIGKILLs the runner and returns without waiting:
 the exit takes ~150ms (the CUDA context's teardown) and the actor stops a
-request's runner before it answers the request. `size` defaults to
+request's runner before it answers the request. `Sandbox.wait` is for the one
+caller that needs the exit to have happened: `run_in_runner`, when a request
+ended without the runner's `End` or `Failed` (see
+[Termination](#termination)). `size` defaults to
 `NDIF_SANDBOX_POOL_SIZE` (7, `src/ndif/services/ray/sandbox/model.py`
 `DEFAULT_POOL_SIZE`).
 
@@ -513,7 +516,7 @@ in-tree note have the reasoning).
 | Out of step | a message arrives that the receiver was not waiting for | `Link.receive` raises `ProtocolError` naming it |
 | Runner dies | SIGKILL, a crash | the host's `recv` raises `ConnectionError`; `run_in_runner` closes the link, which drops what the runner held. A tensor of the runner's that the forward still uses stays readable until the host drops it |
 | Host error | the forward raises on the host (a swapped value the next layer can't use, a widen that can't splice an edit) | the host's own exception propagates to the base `format_error` as itself; the runner's recv fails and its noise stays in the runner's stderr |
-| Timeout / cancel | `BaseModelDeployment.run`'s race | `SandboxModelDeployment.interrupt` calls `Sandbox.stop` (SIGKILL, without waiting for the exit), then the base `interrupt`, which calls `src/ndif/services/ray/deployments/modeling/util.py` `kill_thread` to inject `SystemExit` into the recorded execution thread. The injection is asynchronous: it fires at that thread's next bytecode boundary, and the thread is the request's own (`run_on_own_thread`). The host thread's socket `recv` fails with `ConnectionError` once the runner is gone, and `interrupt` waits up to 5s for that thread to end, so the next request does not start on the model while it is still unwinding |
+| Timeout / cancel | `BaseModelDeployment.run`'s race | `SandboxModelDeployment.interrupt` calls `Sandbox.stop` (SIGKILL, without waiting for the exit), then the base `interrupt`, which calls `src/ndif/services/ray/deployments/modeling/util.py` `kill_thread` to inject `SystemExit` into the recorded execution thread. The injection is asynchronous: it fires at that thread's next bytecode boundary, and the thread is the request's own (`run_on_own_thread`). The host thread's socket `recv` fails with `ConnectionError` once the runner is gone, and `interrupt` waits up to 5s for that thread to end, so the next request does not start on the model while it is still unwinding. That thread, in `run_in_runner`, waits for the runner to have exited (`Sandbox.wait`) before it closes the link: closing frees the tensors the two shared, and a killed runner can have kernels queued that write to them until its CUDA context is gone |
 | Always | after every request | `cleanup` → `discard_sandbox` stops the request's runner; `restart` does the same before the actor is killed; `die_with_parent` covers a SIGKILLed actor |
 
 The host's link handles `Print` throughout — `SandboxDriver.pump` puts it in the
