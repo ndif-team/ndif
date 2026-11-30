@@ -16,7 +16,7 @@ NDIF_* knobs). An empty value is treated as unset.
 import os
 from typing import Optional
 
-from fastapi import HTTPException
+from fastapi import Header, HTTPException
 from packaging.version import InvalidVersion, Version
 
 # `or None` so an empty env var reads as "not configured" (no gating).
@@ -75,11 +75,12 @@ def _check_python(client_version: Optional[str]) -> None:
 
 
 def validate_client_versions(
-    nnsight_version: Optional[str],
-    python_version: Optional[str],
+    nnsight_version: Optional[str] = Header(default=None),
+    python_version: Optional[str] = Header(default=None),
 ) -> None:
-    """Gate a request on client compatibility. A no-op unless the matching
-    ``NDIF_MIN_*`` env var is set. Raises 400 on an incompatible client.
+    """FastAPI dependency: gate a request on client compatibility. A no-op
+    unless the matching ``NDIF_MIN_*`` env var is set. Raises 400 on an
+    incompatible client.
     """
     if MIN_NNSIGHT_VERSION is not None:
         _check_nnsight(nnsight_version)

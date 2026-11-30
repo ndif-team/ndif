@@ -167,6 +167,10 @@ services:
       # unset -> it runs unauthenticated. Commented out: auth disabled, the API
       # accepts every request (the api_key is only carried for telemetry).
       # NDIF_POSTGRES_URL: postgresql://ndifapi:admin@postgres:5432/ndif
+      # The runtime limit, "X/Y": each user gets X minutes of model runtime
+      # every Y minutes. The API writes it to redis as it starts. Needs auth.
+      # Commented out: no limit.
+      # NDIF_RUNTIME_LIMIT: 10/60
     ports:
       - "8001:8001"
     # /ping only proves the web process is up; /connected is the real readiness

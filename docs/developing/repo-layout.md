@@ -60,6 +60,7 @@ The console script `ndif = "ndif.cli:cli"`: a click group with one command per m
 | `redis/` | Redis key constants only: the `/status` and `/env` caches |
 | `schema/` | `BackendRequestModel` / `BackendResponseModel` (subclasses of nnsight's, so the wire format is the client's) and the controller RPC contracts |
 | `errors.py` | caller-facing errors shared by the in-process and sandbox paths |
+| `runtime_limit.py` | the per-user runtime limit: the API refuses on it, a replica refuses and charges |
 | `metrics.py`, `telemetry.py`, `logging_setup.py` | metrics classes, `event()`, the console formatter ([Telemetry internals](telemetry-internals.md)) |
 | `types.py` | `MODEL_KEY`, `REPLICA_ID`, `NODE_ID` aliases |
 
@@ -68,7 +69,7 @@ The console script `ndif = "ndif.cli:cli"`: a click group with one command per m
 ```
 api/
 ├── start.sh            exec gunicorn with gunicorn_conf
-├── gunicorn_conf.py    binds the port; forks workers; connects telemetry per worker
+├── gunicorn_conf.py    binds the port; writes the default runtime limit; forks workers; connects telemetry per worker
 ├── app.py              every HTTP/WS endpoint
 ├── auth.py             API-key verification; stamps email and tags
 └── versioning.py       the client nnsight/python version gate

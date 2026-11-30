@@ -28,7 +28,7 @@ OPERATOR = "Request cancelled by operator."
 
 class Request:
     def __init__(self, id: str):
-        self.id, self.api_key, self.email = id, None, None
+        self.id, self.api_key, self.email, self.tags = id, None, None, set()
         self.responses = []
 
     async def arespond(self, status, description):

@@ -1,6 +1,6 @@
 ---
 title: Enable API-Key Auth
-one_liner: Turn on Postgres-backed API-key verification on the compose stack, keep the keys across `just down`, and lock the dashboard — until you do, every caller's Python runs in-process next to the weights.
+one_liner: Turn on Postgres-backed API-key verification on the compose stack, keep the keys across `just down`, lock the dashboard, and set a runtime limit — until you do, every caller's Python runs in-process next to the weights.
 tags: [runbook, operating, auth, api, sandbox, dashboard]
 related: [docs/concepts/auth-and-limits.md, docs/concepts/sandbox-execution.md, docs/operating/production.md, docs/operating/dashboard.md, docs/operating/compose-stack.md, docs/developing/api-service.md, docs/reference/env-vars.md, docs/reference/http-api.md, docs/runbooks/trace-a-users-failed-job.md]
 sources: [src/ndif/services/api/auth.py, src/ndif/common/providers/postgres.py, src/ndif/services/api/app.py, src/ndif/services/ray/sandbox/model.py, src/ndif/services/ray/sandbox/adapters.py, src/ndif/services/ray/queue/processor.py, src/ndif/services/ray/deployments/controller/cluster/deployment.py, src/ndif/services/dashboard/backend/auth.py, src/ndif/services/dashboard/backend/config.py, src/ndif/services/dashboard/backend/routers/deployments.py, docker/postgres/init.sql, docker/docker-compose.yml, justfile]
@@ -78,7 +78,7 @@ Pick one of these before you issue keys you care about:
 - **Rebuild without tearing down.** After a code change, `just build` then
   `just up` replaces the changed service containers and leaves `postgres` alone.
 
-## 2. Create the two tags the server acts on
+## 2. Create the tags the server acts on
 
 `init.sql` seeds no users, keys or tags. The API runs one query per key
 (`src/ndif/services/api/auth.py` `_KEY_QUERY`): a key is valid if its row exists in
@@ -91,6 +91,7 @@ account portal's job; here you do it by hand.
 | `trusted` | `BackendRequestModel.trusted` | the request runs in-process instead of in a runner, and has the `trust_remote_code` permission |
 | `trust_remote_code` | `BackendRequestModel.trust_remote_code` | the request may deploy a model whose key carries `trust_remote_code`, and nothing more ([Auth and limits](../concepts/auth-and-limits.md#trust_remote_code)) |
 | `priority` | `BackendRequestModel.priority` | the request is served ahead of untagged traffic for that model, FIFO among other priority requests (`src/ndif/services/ray/queue/request_queue.py` `RequestQueue.rank`) |
+| `unlimited` | — | the request is exempt from the runtime limit ([Set a runtime limit](#set-a-runtime-limit)) |
 
 Every other tag name is inert.
 
@@ -99,7 +100,8 @@ docker compose -f docker/docker-compose.yml exec postgres psql -U admin -d ndif 
 INSERT INTO user_tags (name, description)
 VALUES ('trusted',  'code runs in the model process'),
        ('trust_remote_code', 'may deploy checkpoints that run their own code'),
-       ('priority', 'served ahead of untagged traffic');"
+       ('priority', 'served ahead of untagged traffic'),
+       ('unlimited', 'exempt from the runtime limit');"
 ```
 
 ## 3. Point the API at it
@@ -300,8 +302,42 @@ curl -s -c jar -H 'content-type: application/json' \
 curl -s -o /dev/null -w '%{http_code}\n' -b jar localhost:8081/api/schedule   # 200
 ```
 
+## Set a runtime limit
+
+Optional. What the limit does is in
+[Auth and limits](../concepts/auth-and-limits.md#runtime-limit).
+
+The limit is the Redis key `runtime_limit`, as `X/Y`. Set it either way:
+
+**At startup.** Uncomment `NDIF_RUNTIME_LIMIT` in the `api` service's
+`environment:`, and the API writes it to the key each time it starts:
+
+```yaml
+      NDIF_RUNTIME_LIMIT: 10/60    # 10 minutes of model runtime every 60 minutes
+```
+
+**Live.** Nothing is restarted, and the change applies at once:
+
+```bash
+redis-cli set runtime_limit 30/60     # change it
+redis-cli del runtime_limit           # no limit
+redis-cli zrem runtime <email>        # give one user a full budget back
+```
+
+**Exempt a key** with the `unlimited` tag:
+
+```sql
+INSERT INTO key_user_tag_assignments (key_id, user_tag_id)
+SELECT '<key_id>', user_tag_id FROM user_tags WHERE name = 'unlimited';
+```
+
+`GET /whoami` shows a key its limit and what is left of it.
+
 ## Gotchas
 
+- **An API start puts `NDIF_RUNTIME_LIMIT` back**, over a limit that was changed
+  live. And a Redis that loses its data loses the limit: there is none until
+  the API starts again or the key is set by hand.
 - **Auth is checked at ingress only.** Anyone who can reach Redis, the Ray client
   port (10001) or the Ray dashboard (8265) bypasses it. See
   [Ports](../reference/ports.md).

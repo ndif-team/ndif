@@ -21,6 +21,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from ndif.common import runtime_limit
 from ndif.common.metrics import RequestSizeMetric, RequestStatusTimeMetric
 from ndif.common.providers.objectstore import ObjectStoreProvider
 from ndif.common.providers.redis import RedisProvider
@@ -62,6 +63,19 @@ app.add_middleware(
 )
 
 
+def error_request(http_request: Request, description: str) -> None:
+    """Move the request this call carried to ERROR, if it got as far as having one.
+
+    ``validate_request`` leaves the request on ``http_request.state`` once its
+    caller is known. A failure after that is then logged like any other
+    request's error, with the caller's email, key and request id. What the
+    client is sent does not change.
+    """
+    request = getattr(http_request.state, "request", None)
+    if request is not None:
+        request.response(Status.ERROR, description)
+
+
 @app.exception_handler(HTTPException)
 async def log_http_exception(
     http_request: Request, exc: HTTPException
@@ -71,6 +85,7 @@ async def log_http_exception(
     HTTPException before reaching an endpoint body, so this is where they become
     observable. Server errors (5xx) log at ERROR; client errors (4xx) at INFO.
     """
+    error_request(http_request, str(exc.detail))
     event(
         logger,
         f"api request rejected: {exc.status_code}",
@@ -93,6 +108,7 @@ async def log_unhandled_exception(
     """Log an unhandled failure (enqueue, a provider, ...) as a structured ERROR
     event with its traceback, then return a generic 500 — so it's observable rather
     than only uvicorn-logged, and internals never leak to the client."""
+    error_request(http_request, "Internal server error.")
     event(
         logger,
         "api unhandled error",
@@ -131,26 +147,42 @@ async def require_ray_connection() -> None:
         )
 
 
-@app.post("/request", dependencies=[Depends(require_ray_connection)])
+async def require_runtime(
+    request: BackendRequestModel = Depends(validate_request),
+) -> None:
+    """Refuse a caller who is out of runtime, with 429.
+
+    A replica asks again before it runs a request, for the ones that were
+    already queued when their user ran out.
+    """
+    refusal = await runtime_limit.refusal(request.email, request.tags)
+    if refusal:
+        raise HTTPException(status_code=429, detail=refusal)
+
+
+# The dependencies run in this order, before the handler: a 503 with no backend,
+# a 400 for a client that is too old, then the caller's key (validate_request,
+# which require_runtime builds on) and a 429 for a caller who is out of runtime.
+@app.post(
+    "/request",
+    dependencies=[
+        Depends(require_ray_connection),
+        Depends(validate_client_versions),
+        Depends(require_runtime),
+    ],
+)
 async def create_request(
     http_request: Request,
     request: BackendRequestModel = Depends(validate_request),
     blob: UploadFile = File(..., description="Serialized request blob"),
     user_agent: Optional[str] = Header(default=None),
     ndif_timestamp: Optional[str] = Header(default=None),
-    nnsight_version: Optional[str] = Header(default=None),
-    python_version: Optional[str] = Header(default=None),
 ) -> BackendResponseModel:
     """Accept a multipart request: structured JSON `data` plus a binary `blob`.
 
     Returns the initial RECEIVED response over HTTP; all subsequent status
     updates are published to the client's `/subscribe` websocket.
     """
-    # Reject incompatible clients early. A no-op unless NDIF_MIN_NNSIGHT_VERSION
-    # / NDIF_MIN_PYTHON_VERSION are configured; otherwise 400s an old client
-    # (from the nnsight-version / python-version headers) before any work.
-    validate_client_versions(nnsight_version, python_version)
-
     # The request has been parsed, key-verified, and stamped with the caller's
     # email and tags by the validate_request dependency (see auth.py).
 
@@ -363,6 +395,9 @@ async def whoami(
     ``{"email": None, "tags": []}`` (matching the pre-existing public contract,
     where ``tags`` are the key's user_tags plus its user's). A DB outage still
     surfaces as 503.
+
+    A known key also gets ``runtime_limit``: the caller's runtime limit and
+    what is left of it, or ``None`` for no limit.
     """
     try:
         identity = await verify_api_key(api_key)
@@ -377,7 +412,11 @@ async def whoami(
     if identity is None:
         return {"email": None, "tags": []}
 
-    return {"email": identity.email, "tags": identity.user_tags}
+    return {
+        "email": identity.email,
+        "tags": identity.user_tags,
+        "runtime_limit": await runtime_limit.budget(identity.email, identity.user_tags),
+    }
 
 
 @app.websocket("/subscribe")

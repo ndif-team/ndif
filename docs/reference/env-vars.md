@@ -51,6 +51,7 @@ controller's Redis, object-store, Loki and Influx settings into the actor's Ray
 | `NDIF_API_URL` | `http://localhost:8001` | `src/ndif/cli/config.py` `DEFAULTS` (the CLI's `env`, `info`, `doctor`); `src/ndif/services/dashboard/jobs/report.py` `parse_args` | Where *clients of the API* find it: the CLI's checks, and the dashboard's daily report cron, which reads `GET /status` there to count hot models (`hot_models`). Does not affect what the API binds. |
 | `NDIF_MIN_NNSIGHT_VERSION` | unset | `src/ndif/services/api/versioning.py` `MIN_NNSIGHT_VERSION` | Minimum client nnsight version. Unset or empty disables the check; set, an older client gets a 400 at submit. |
 | `NDIF_MIN_PYTHON_VERSION` | unset | `src/ndif/services/api/versioning.py` `MIN_PYTHON_VERSION` | Same, for the client's Python version. |
+| `NDIF_RUNTIME_LIMIT` | unset | `src/ndif/common/runtime_limit.py` `set_default`, from `src/ndif/services/api/gunicorn_conf.py` `on_starting` | The [runtime limit](../concepts/auth-and-limits.md#runtime-limit), as `X/Y`: each user gets X minutes of model runtime every Y minutes. The API writes it to the Redis key `runtime_limit` each time it starts, replacing what was there. Unset, the API leaves the key alone. |
 | `NDIF_API_KEY` | unset | `src/ndif/services/dashboard/jobs/monitor.py` `resolve_api_key` | A *client* key, used only by the dashboard's monitor cron so its synthetic traces can authenticate. Nothing in the API or CLI reads it. |
 
 ## Queue and autoscaling
@@ -235,6 +236,7 @@ editing that heredoc.
 | `NDIF_LOKI_URL` | Console logs only. |
 | `NDIF_INFLUX_URL` / `NDIF_INFLUX_ENABLED=false` | No metrics; a bad token means writes are rejected and dropped. The service keeps running. |
 | `NDIF_MIN_NNSIGHT_VERSION` / `NDIF_MIN_PYTHON_VERSION` | No client version gating. |
+| `NDIF_RUNTIME_LIMIT` | The API does not touch the Redis key `runtime_limit`; with no key there is no runtime limit. |
 | `NDIF_RAY_HEAD_ADDRESS` | This node starts a Ray head rather than joining one. |
 | `NDIF_TP_MODEL_ACTOR_CLASS` | No tensor parallelism. |
 | `NDIF_OBJECT_STORE_PUBLIC_URL` | Presigned URLs carry the internal endpoint — clients outside the network can't download large results. |
