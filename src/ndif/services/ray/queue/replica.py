@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Optional
 
 from ray.exceptions import ActorDiedError, ActorUnavailableError
 
+from ....common import runtime_limit
 from ....common.providers.ray import (
     CachedActorError,
     controller_handle,
@@ -213,12 +214,21 @@ class Replica:
         dropped (``self.task = None``) so the worker loop exits. A
         ``CancelledError`` (deliberate cancel) errors the request and re-raises.
         Other exceptions error the request, and the worker keeps serving.
+
+        A request whose user ran out of runtime while it was queued is errored
+        without reaching the actor; one the actor ran to its end is charged the
+        time it took.
         """
         self.current_request = request
         self.current_started_at = time.time()
         request.replica_id = self.replica_id
 
         try:
+            refusal = await runtime_limit.refusal(request.email, request.tags)
+            if refusal:
+                await request.arespond(Status.ERROR, refusal)
+                return
+
             handle = model_handle(self.model_key, self.replica_id)
 
             await request.arespond(
@@ -227,6 +237,10 @@ class Replica:
             )
 
             await handle.run.remote(request)
+
+            await runtime_limit.charge(
+                request.email, request.tags, time.time() - self.current_started_at
+            )
 
         except asyncio.CancelledError:
             # The worker task was cancelled mid-dispatch (a purge after a failed

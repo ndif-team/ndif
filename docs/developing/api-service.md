@@ -42,7 +42,9 @@ python:ndif.services.api.gunicorn_conf ndif.services.api.app:app`.
 `src/ndif/services/api/gunicorn_conf.py` sets `bind` from `NDIF_API_PORT`
 (8001), `workers` from `NDIF_API_WORKERS` (1), `timeout` from
 `NDIF_API_TIMEOUT` (120), and `worker_class = "uvicorn.workers.UvicornWorker"`.
-One hook does the interesting work: **`post_fork`** imports
+`on_starting` writes `NDIF_RUNTIME_LIMIT` to the Redis key `runtime_limit`, once,
+in the master ([runtime limit](../concepts/auth-and-limits.md#runtime-limit)).
+The other hook does the interesting work: **`post_fork`** imports
 `ndif.common.providers.influx` and `ndif.common.providers.loki` *in each
 worker*. It exists because the telemetry providers must connect after the fork;
 the reasoning, and why `preload_app = True` breaks it, is in
@@ -56,6 +58,10 @@ the reasoning, and why `preload_app = True` breaks it, is in
 credentials), and two exception handlers, `log_http_exception` (a structured
 `event()`, ERROR at 5xx and INFO at 4xx, then `{"detail": ...}`) and
 `log_unhandled_exception` (an ERROR event with traceback, then a generic 500).
+Both call `error_request` first: when `validate_request` got as far as leaving
+the request on `http_request.state`, the request is moved to `ERROR`, so a
+failure after the key is checked is also logged on `ndif.request` with its
+caller. The response the client gets is unchanged.
 The handlers are the only place ingress failures become observable: a rejected
 key or an unreachable backend raises before any endpoint body runs.
 
@@ -74,6 +80,14 @@ dependency. It parses the multipart `data` form field into a
 onto `request.api_key`, calls `verify_api_key`, and stamps `email` / `trusted` /
 `trust_remote_code` / `priority` from the resolved `Identity` so they travel with
 the request through the queue.
+
+`/request` carries two more, so its dependencies run in this order before the
+handler: `require_ray_connection`, `validate_client_versions`, then
+`validate_request` and, building on the request it returns, `require_runtime`.
+
+**`require_runtime`** (`src/ndif/services/api/app.py`) — raises 429 for a caller
+who is out of runtime under the
+[runtime limit](../concepts/auth-and-limits.md#runtime-limit).
 
 **`verify_api_key`** (`src/ndif/services/api/auth.py`) is the policy layer over
 `PostgresProvider`. Auth is entirely optional: if `NDIF_POSTGRES_URL` is unset,
@@ -152,8 +166,8 @@ on every queued request's response stream and purges the queue.
 full rule; the key field is in
 [Models and Deployment](../operating/models-and-deployment.md#trust_remote_code-in-the-model-key).
 
-**`validate_client_versions`** (`src/ndif/services/api/versioning.py`) is called
-inside the `/request` body, not as a dependency. It compares the client's
+**`validate_client_versions`** (`src/ndif/services/api/versioning.py`) is a
+`/request` dependency, run before the key is checked. It compares the client's
 `nnsight-version` / `python-version` headers against `MIN_NNSIGHT_VERSION` /
 `MIN_PYTHON_VERSION`, read from `NDIF_MIN_NNSIGHT_VERSION` /
 `NDIF_MIN_PYTHON_VERSION` once at import. An unset minimum skips that check
@@ -167,7 +181,9 @@ flowchart TB
   C["nnsight client"]
   subgraph W["gunicorn worker (uvicorn)"]
     D1["require_ray_connection<br/>GET ray:connected"]
+    DV["validate_client_versions<br/>nnsight + python minimums"]
     D2["validate_request<br/>parse data + verify_api_key<br/>stamp email + tags"]
+    DR["require_runtime<br/>429 when out of runtime"]
     B["create_request body<br/>blob.read() -> payload<br/>response(RECEIVED)"]
     S["/subscribe websocket"]
   end
@@ -178,7 +194,7 @@ flowchart TB
 
   C -- "WS /subscribe" --> S
   S -- "{session_id}" --> C
-  C -- "POST /request (multipart)" --> D1 --> D2 --> B
+  C -- "POST /request (multipart)" --> D1 --> DV --> D2 --> DR --> B
   B -- "LPUSH queue &lt;pickle&gt;" --> R
   B -- "200 RECEIVED" --> C
   R -- "BRPOP queue" --> DP
