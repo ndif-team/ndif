@@ -231,7 +231,7 @@ timeout (`src/ndif/services/ray/deployments/modeling/base.py`
   socket. A hang is user code (a loop, a huge generation) or the forward pass.
 - **untrusted** — a runner subprocess runs the block and the actor drives the
   forward pass; they interleave over a Unix socket
-  (`src/ndif/services/ray/sandbox/model.py` `SandboxHost.run_in_runner`). Either
+  (`src/ndif/services/ray/sandbox/model.py` `SandboxModelDeployment.run_in_runner`). Either
   side can be waiting: the runner for a module the forward pass never reaches, or
   the actor for a reply that never comes.
 

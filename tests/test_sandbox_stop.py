@@ -14,7 +14,7 @@ The runner now holds the stop until the host's ``Done`` and answers what the
 host sends in between, as nnsight's own interleaver does.
 
 Same harness as ``test_sandbox_iter_pins``, whose helpers this imports: no server
-and no Ray, a real gpt2 on CPU, a runner spawned over a Unix socket and a
+and no Ray, a real gpt2 on a GPU, a runner spawned over a Unix socket and a
 ``SandboxDriver`` pumping it. The trusted run is the ground truth.
 """
 
@@ -45,7 +45,7 @@ def test_the_trace_after_a_stopped_one_is_served(model):
             second = block.output.save()
         with model.trace(PROMPT):
             third = model.lm_head.output.save()
-    local = [first, second, third]
+    local = [value.cpu() for value in (first, second, third)]
 
     capture = Capture()
     with model.session(backend=capture):
@@ -71,7 +71,7 @@ def test_a_stop_still_serves_the_other_invoke_at_that_location(model):
             tracer.stop()
         with tracer.invoke(PROMPT):
             other = block.output.save()
-    local = [stopped, other]
+    local = [value.cpu() for value in (stopped, other)]
 
     capture = Capture()
     with model.trace(backend=capture) as tracer:

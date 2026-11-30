@@ -169,7 +169,8 @@ nnsight" src/ndif` bounds the blast radius of a client bump.
 | `tracing.globals.BLOCKS`, `SOURCES` | `ray/deployments/modeling/nns.py` | the per-request snapshot/restore |
 | `tracing.tracer._saves`, `inc`, `dec` | `ray/deployments/modeling/nns.py` | collecting saved values at all |
 | `tracing.util.clean_traceback`, `filter_traceback` | `ray/deployments/modeling/base.py`, `ray/sandbox/execute.py` | the user-facing traceback in an `ERROR` |
-| `intervention.interleaver.{Interleaver, Mediator, Event, EarlyStopException, OutOfOrderError, Pending}` | `ray/sandbox/worker.py`, `ray/sandbox/adapters.py`, `ray/sandbox/driver.py` | **the split interleaver** — below |
+| `intervention.interleaver.{Interleaver, Mediator, Event, EarlyStopException, OutOfOrderError, Pending}` | `ray/sandbox/worker.py`, `ray/sandbox/adapters.py`, `ray/sandbox/driver.py`, `ray/sandbox/controls.py` | **the split interleaver** — below |
+| `intervention.backward.BackwardTracer`, `tracing.tracer.WithBlockNotFoundError`, `push_result` | `ray/sandbox/adapters.py` | backward passes inside a sandboxed trace |
 | `intervention.barrier.Barrier` | `ray/sandbox/adapters.py` | host-counted barriers |
 | `intervention.envoy.Envoy` | `ray/sandbox/adapters.py` | the whole-class patch that routes model calls over IPC |
 | `intervention.source.SourceEnvoy`, `install_source`, `SourceNotAvailable` (and `instrument`, `make_op`, `bind`) | `ray/sandbox/adapters.py`, `ray/sandbox/controls.py` | `.source` inside a sandboxed trace |

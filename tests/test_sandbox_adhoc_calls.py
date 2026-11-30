@@ -21,7 +21,7 @@ host's Envoy is the real, unpatched class — the IPC patches load only in the
 runner), so the sandbox gets the trusted path's behavior by construction.
 
 Same harness as ``test_sandbox_iter_pins`` (#303), whose helpers this imports:
-no server and no Ray — a real gpt2 on CPU, a runner spawned over a Unix socket,
+no server and no Ray — a real gpt2 on a GPU, a runner spawned over a Unix socket,
 a ``SandboxDriver`` pumping it, and the trusted run as ground truth. The repro
 tests catch the error *inside the block*, as the issue's repro does, so an
 unfixed run fails the assertion with the server's exact error text instead of
@@ -52,7 +52,7 @@ def both_ways(model, block):
         vals = nnsight.save({})
         block(model, vals)
     local = {
-        key: value.detach().clone() if isinstance(value, torch.Tensor) else value
+        key: value.detach().cpu() if isinstance(value, torch.Tensor) else value
         for key, value in vals.items()
     }
 
@@ -136,8 +136,8 @@ class TestWatchedCall:
                 h = model.transformer.h[3].output
                 adhoc = model.transformer.h[4](h * 2.0, hook=True)[0].save()
         local = {
-            "watched": watched.detach().clone(),
-            "adhoc": adhoc.detach().clone(),
+            "watched": watched.detach().cpu(),
+            "adhoc": adhoc.detach().cpu(),
         }
 
         capture = Capture()

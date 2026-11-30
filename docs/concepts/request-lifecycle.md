@@ -160,26 +160,27 @@ actually runs the block is the fork below.
 **8a. The trusted fork.** The deployed actor class is
 `NDIF_MODEL_IMPORT_PATH` (or `NDIF_DEFAULT_MODEL_ACTOR_CLASS`), default
 `ModelActor`, which has no fork; compose sets it to `SandboxModelActor`. A
-tensor-parallel placement swaps the class for `NDIF_TP_MODEL_ACTOR_CLASS`: the
-`TPModelActor` runs every block in-process, trusted or not, and only
-`SandboxedTPModelActor` forks the same way as below. On `SandboxModelActor`,
+tensor-parallel placement swaps the class for `NDIF_TP_MODEL_ACTOR_CLASS`:
+`TPModelActor`, which runs every block in-process, trusted or not. On
+`SandboxModelActor`,
 `execute` (`src/ndif/services/ray/sandbox/model.py`
 `SandboxModelDeployment.execute`) is the whole fork:
 
 ```python
 if request.trusted:
     return super().execute(request)
-return self.run_in_runner(request, None)
+return self.run_in_runner(request)
 ```
 
 `run_in_runner` (`src/ndif/services/ray/sandbox/model.py`
-`SandboxHost.run_in_runner`) takes a
+`SandboxModelDeployment.run_in_runner`) raises `UntrustedOnCPUError` if the model
+is not on a GPU. Otherwise it takes a
 runner from the pool, opens its socket, and sends the block plus everything the
 runner needs to reproduce this actor's conditions:
 
 ```python
-connection.send(
-    (request.payload, request.compress, str(self.dtype), seed, request.env)
+link.send(
+    Payload(request.payload, request.compress, str(self.dtype), request.env)
 )
 ```
 
@@ -195,7 +196,8 @@ connection.send(
   here, taking strict turns over the socket. The runner returns the `torch.save`d bytes directly.
 
 Both paths hand `torch.save` bytes to the same result step. They agree on
-activations; they differ where a block touches weights or gradients — see
+activations and on gradients; they differ where a block touches the model's
+weights, and the untrusted path refuses some forms of backward pass — see
 [Sandbox Execution](sandbox-execution.md).
 
 **9. Result back, by one of two routes.** `prepare_result`

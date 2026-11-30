@@ -101,22 +101,23 @@ ray/
 │       └── util.py     dtype resolution, device maps, CPU-relocating pickler, request meta
 ├── sandbox/
 │   ├── ARCHITECTURE.md the design of record for this subtree
-│   ├── model.py        SandboxHost + SandboxModelDeployment + SandboxModelActor
+│   ├── model.py        SandboxModelDeployment + SandboxModelActor
 │   ├── driver.py       the host side of a run: request loop, run loop, a proxy per worker
 │   ├── controls.py     the host's handler for each control request
-│   ├── host.py         spawn runners, Pool, Connection
+│   ├── host.py         spawn runners, Template, Pool, Sandbox
 │   ├── egress.py       a confined runner's network: the namespace, the tunnel, the actor's Door
 │   ├── runner.py       the runner process entry point
 │   ├── execute.py      runner: run one request
 │   ├── worker.py       runner: the worker's side of the loop
-│   ├── adapters.py     runner: replacements for nnsight's methods, applied by install()
+│   ├── adapters.py     runner: replacements for nnsight's and torch's methods, applied by install()
 │   ├── meta.py         runner: the weightless model and the unpickler
 │   ├── messages.py     one class per message and per control request
-│   ├── link.py         receive by type; one exchange
-│   └── protocol.py     framing, one codec, Channel, Fanout
+│   ├── wire.py         Link: framing, the pickler that finds tensors, the table of tensors that crossed, receive by type
+│   ├── share.py        exporting one tensor's GPU memory and opening it in another process
+│   └── autograd.py     gradients across the socket: each process's half of the graph
 └── tp/
     ├── ARCHITECTURE.md the tensor-parallel design
-    ├── model.py        TPModelActor and SandboxedTPModelActor (rank 0)
+    ├── model.py        TPModelActor (rank 0)
     ├── host.py         rank 0's ShardGroup: spawn and drive the other ranks
     ├── shard.py        a non-zero rank: holds a shard, runs what rank 0 runs
     └── common.py       what every rank must do identically
@@ -189,7 +190,7 @@ editable nnsight is found. `just ta <svc>` tears the **whole** stack down and br
 | How a model loads, or the per-request run template | `src/ndif/services/ray/deployments/modeling/base.py` |
 | How a traced block is rebuilt and run | `src/ndif/services/ray/deployments/modeling/nns.py` |
 | The trusted/untrusted execution fork | `src/ndif/services/ray/sandbox/model.py` |
-| The sandbox wire protocol | `src/ndif/services/ray/sandbox/protocol.py` (+ `ARCHITECTURE.md`) |
+| The sandbox wire protocol | `src/ndif/services/ray/sandbox/wire.py`, `src/ndif/services/ray/sandbox/messages.py` (+ `ARCHITECTURE.md`) |
 | Tensor-parallel replicas | `src/ndif/services/ray/tp/` (+ `ARCHITECTURE.md`) |
 | An `ndif` subcommand's flags / what it does | `src/ndif/cli/commands/<verb>.py` / `src/ndif/cli/lib/<verb>.py` |
 | Which services `ndif start` knows about | `src/ndif/cli/service.py` |

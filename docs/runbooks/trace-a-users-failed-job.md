@@ -94,8 +94,8 @@ last frames are greenlet/threading or NDIF paths, it's the server.**
 On the untrusted path the runner catches the exception where it is live, formats
 the traceback there and ships the text back
 (`src/ndif/services/ray/sandbox/execute.py` `_run`);
-`SandboxHost.format_error` passes it through as a non-fatal user error
-(`src/ndif/services/ray/sandbox/model.py` `SandboxHost.format_error`). On the
+`SandboxModelDeployment.format_error` passes it through as a non-fatal user error
+(`src/ndif/services/ray/sandbox/model.py` `SandboxModelDeployment.format_error`). On the
 trusted path `BaseModelDeployment.format_error`
 (`src/ndif/services/ray/deployments/modeling/base.py`) strips only nnsight's
 frames and those of its own file. The traceback the user sees still carries

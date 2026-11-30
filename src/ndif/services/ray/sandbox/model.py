@@ -8,12 +8,14 @@ there while the forward pass runs here, interleaved over the socket.
 What this module owns is the *actor* half: the runner pool, the request
 lifecycle, and turning a runner's failure into a client-facing error. The half
 that actually drives the model for a runner — proxies, interleaving, control
-events — is [`driver.py`](driver.py), which knows nothing about Ray or requests
-so that a tensor-parallel shard (a host with a model and no actor around it) can
-use it too.
+events — is [`driver.py`](driver.py), which knows nothing about Ray or requests.
+
+The block and the model share GPU memory (``share.py``), so a sandboxed request
+needs the model on a GPU. A model on the CPU refuses it (`UntrustedOnCPUError`).
 """
 
 import contextlib
+import logging
 import os
 import threading
 from typing import TYPE_CHECKING, Any, Dict, Optional
@@ -22,6 +24,7 @@ import ray
 
 from nnsight.schema.response import Status
 
+from ....common.errors import UntrustedOnCPUError
 from ..deployments.modeling.base import BaseModelDeployment
 from .driver import RunnerError, SandboxDriver
 from .host import Pool
@@ -29,6 +32,14 @@ from .messages import Payload
 
 if TYPE_CHECKING:
     from ....common.schema.request import BackendRequestModel
+
+logger = logging.getLogger("ndif.modeling")
+
+# How long a request that ended without its runner's word waits for the runner
+# to exit before this actor frees the memory the two shared. A killed runner is
+# gone in 160 to 260 ms (measured on A100s). Bounded, because a process stuck
+# in the kernel cannot be waited out, and the replica has to go on serving.
+RUNNER_EXIT_SECONDS = 5.0
 
 
 # How many runners to keep pre-warmed per model actor.
@@ -48,46 +59,23 @@ if TYPE_CHECKING:
 DEFAULT_POOL_SIZE = int(os.environ.get("NDIF_SANDBOX_POOL_SIZE", "7"))
 
 
-class SandboxHost:
-    """The actor-side half of running a block in a runner process.
+class SandboxModelDeployment(BaseModelDeployment):
+    """Loads the model on the host; runs user code in a process pool."""
 
-    Mixed into a deployment that owns a model and wants some request's Python to
-    run somewhere else. Two do: the single-GPU actor below, and the
-    tensor-parallel one, which is rank 0 of a group that *shares* a runner.
-
-    Split out because it was duplicated. The two copies drifted exactly once and
-    it cost a correctness bug -- the tensor-parallel copy forgot to seed rank 0's
-    own RNG, so the model sampled a different token there than on every shard.
-    Everything here is what both copies agreed on; what they genuinely disagree
-    about is left to them:
-
-    * **`interrupt`.** The single-GPU actor stops the runner first, then lets the
-      base kill the thread. The group cannot: killing rank 0 mid-collective
-      strands the others, so it asks every rank to stop at a shared checkpoint
-      first. Opposite orders, both deliberate.
-    * **What happens around the payload.** A group has to tell its shards where
-      the runner is before the block is sent, and release them into the forward
-      after -- see the hooks on :meth:`run_in_runner`.
-
-    A host must set ``self.pool`` and ``self.execution_sandbox`` in its
-    ``__init__``; :meth:`open_pool` is the one line that does both.
-    """
-
-    def open_pool(
-        self, pool_size: Optional[int] = None, peers: int = 1, device: int = 0
+    def __init__(
+        self, *args: Any, pool_size: Optional[int] = None, **kwargs: Any
     ) -> None:
-        """Warm a pool of runners for this actor.
+        super().__init__(*args, **kwargs)
+        self.open_pool(pool_size, device=next(iter(self.gpu_mem_bytes_by_id), 0))
 
-        ``peers`` is how many hosts drive one runner: one ordinarily, and
-        ``tp_size`` for a group that shares one, where a pool entry is a *group's*
-        runner rather than a process per rank.
+    def open_pool(self, pool_size: Optional[int] = None, device: int = 0) -> None:
+        """Warm a pool of runners for this actor.
 
         ``device`` is the card the model starts on, where a runner that starts
         CUDA early starts it.
         """
         self.pool = Pool(
             size=DEFAULT_POOL_SIZE if pool_size is None else pool_size,
-            peers=peers,
             # The pool's template builds a meta model from this key, so a
             # runner's persistent-id map has the same paths as the tree this
             # actor loaded. The key carries whether the checkpoint's own code may
@@ -100,26 +88,23 @@ class SandboxHost:
         self.execution_sandbox = None
 
     def run_in_runner(
-        self, request: "BackendRequestModel", seed: "int | None"
+        self, request: "BackendRequestModel"
     ) -> "tuple[bytes, float | None]":
-        """Hand a runner the block and drive the model until it finishes.
-
-        ``seed`` is what the block's RNG is set from, or ``None`` to leave it
-        alone. One process running one block wants ``None`` -- two identical
-        requests are *meant* to draw differently. Several processes running the
-        same block within one request want the same number, because ranks that
-        sample differently go on to all-reduce activations computed from
-        different tokens.
-        """
+        """Hand a runner the block and drive the model until it finishes."""
+        if not any(device.type == "cuda" for device in self.model.devices):
+            raise UntrustedOnCPUError()
         # `kill` is gated on this: it is how the actor knows a request is in
         # flight at all. Without it a cancel or a preempt is silently dropped and
         # the block runs to completion.
         self.execution_ident = threading.current_thread().ident
         sandbox = self.pool.acquire()
         self.execution_sandbox = sandbox
-        connection = sandbox.connection()
+        link = sandbox.connection()
+        # Whether the runner said the request was over, with `End` or with
+        # `Failed`. It synchronizes its GPUs before it sends either, so it has
+        # no work outstanding on the memory it shares with this actor.
+        settled = False
         try:
-            self.before_payload(request, sandbox, seed)
             # The dtype rides along because the runner has no *loaded* model to
             # ask, and runs the block under the same autocast bracket this actor
             # would. The env rides along for the opposite reason: the runner does
@@ -127,12 +112,9 @@ class SandboxHost:
             # adapter), which the ids in the payload are about to be resolved
             # against. The base applied the same dict to this actor's model
             # moments ago.
-            connection.send(
-                Payload(
-                    request.payload, request.compress, str(self.dtype), seed, request.env
-                )
+            link.send(
+                Payload(request.payload, request.compress, str(self.dtype), request.env)
             )
-            self.after_payload()
             driver = SandboxDriver(
                 self.model,
                 self.dtype,
@@ -140,22 +122,27 @@ class SandboxHost:
                 # goes. Here it is this request's client.
                 on_log=lambda text: request.respond(Status.LOG, text),
             )
-            return driver.pump(connection)
+            result = driver.pump(link)
+            settled = True
+            return result
+        except RunnerError:
+            settled = True
+            raise
         finally:
-            connection.close()
-
-    def before_payload(
-        self, request: "BackendRequestModel", sandbox: Any, seed: "int | None"
-    ) -> None:
-        """Run once the runner exists and this host is connected to it, before the
-        block is sent. Nothing to do with one host; a group tells its shards where
-        the runner is here, while nothing is in a collective yet and a shard that
-        cannot reach it can still fail safely."""
-
-    def after_payload(self) -> None:
-        """Run once the block is on its way, before the model does anything. A
-        group releases its shards into the forward here -- the last point at which
-        no rank has run anything."""
+            if not settled:
+                # A timeout, a cancel, a runner that died, or a failure on this
+                # side. The runner can have kernels queued that write to this
+                # actor's tensors, and closing the link frees them for reuse:
+                # a late write would land in another request's values. So the
+                # runner is killed and gone first.
+                sandbox.stop()
+                if not sandbox.wait(RUNNER_EXIT_SECONDS):
+                    logger.warning(
+                        "sandbox: a killed runner had not exited after "
+                        f"{RUNNER_EXIT_SECONDS:.0f} s; freeing the memory it shared anyway"
+                    )
+            # Also lets go of every tensor the runner was holding.
+            link.close()
 
     def execution_scope(self, request: "BackendRequestModel"):
         # A trusted request runs in-process, so use the base's stdout capture. A
@@ -205,15 +192,6 @@ class SandboxHost:
         self.pool.close()
 
 
-class SandboxModelDeployment(SandboxHost, BaseModelDeployment):
-    """Loads the model on the host; runs user code in a process pool."""
-
-    def __init__(
-        self, *args: Any, pool_size: Optional[int] = None, **kwargs: Any
-    ) -> None:
-        super().__init__(*args, **kwargs)
-        self.open_pool(pool_size, device=next(iter(self.gpu_mem_bytes_by_id), 0))
-
     async def to_cache(self) -> None:
         await super().to_cache()
         # A parked replica serves nothing, so it keeps no runners waiting. They
@@ -238,8 +216,9 @@ class SandboxModelDeployment(SandboxHost, BaseModelDeployment):
         if self.execution_sandbox is not None:
             self.execution_sandbox.stop()
         super().interrupt()
-        # `stop` does not wait for the runner to exit, and the host thread is
-        # inside the forward until it sees the socket close. The next request
+        # `stop` does not wait for the runner to exit (the request's own thread
+        # does, in `run_in_runner`), and the host thread is inside the forward
+        # until it sees the socket close. The next request
         # must not start on this model before that thread has left it:
         # unwinding late, it cancels the next request's workers, whose saves
         # are then missing from a result that reports success. Bounded,
@@ -253,14 +232,12 @@ class SandboxModelDeployment(SandboxHost, BaseModelDeployment):
         A trusted request skips the sandbox and runs in-process via the base;
         anything else goes to a runner.
 
-        ``None`` for the seed, always: one process runs the block, and two
-        identical requests are *meant* to draw differently. Seeding every request
-        would quietly turn repeated sampling into repeated identical samples. It
-        is the group that needs a shared number, and it passes its own.
+        The block's random numbers are not seeded: two identical requests are
+        *meant* to draw differently.
         """
         if request.trusted:
             return super().execute(request)
-        return self.run_in_runner(request, None)
+        return self.run_in_runner(request)
 
 
 @ray.remote(num_cpus=1, max_restarts=-1)

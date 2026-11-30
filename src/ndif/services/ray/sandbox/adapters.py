@@ -4,8 +4,8 @@ In the runner the model is weightless and the forward runs on the host, so the
 methods a block reaches the model through are replaced by ones that go over the
 socket: a model call becomes an ``Interleave`` message, a park goes to the host
 untagged, and ``.source``, an ad-hoc module call, ``tracer.cache()`` and
-``tracer.barrier()`` park on a request the host answers. Backward passes are
-refused, because the graph is on the host.
+``tracer.barrier()`` park on a request the host answers. A backward pass runs
+its own half here and asks the host for the rest (``autograd.py``).
 
 Importing this module changes nothing. `install` applies the replacements, for
 the whole process, and ``runner.py`` calls it once before it serves. Nothing on
@@ -16,6 +16,7 @@ one that sends to a socket.
 import torch
 from greenlet import getcurrent
 
+from nnsight.intervention.backward import BackwardTracer
 from nnsight.intervention.barrier import Barrier
 from nnsight.intervention.envoy import Envoy
 from nnsight.intervention.interleaver import (
@@ -26,8 +27,19 @@ from nnsight.intervention.interleaver import (
 )
 from nnsight.intervention.source import SourceEnvoy, SourceNotAvailable
 from nnsight.intervention.tracer import InterleavingTracer
+from nnsight.tracing.tracer import WithBlockNotFoundError, push_result
 
-from .messages import Call, Interleave, Observe, Source, SourceRefused
+from .autograd import RunnerGraph
+from .messages import Backward, Call, Interleave, Observe, Reply, Source
+
+#: The gradient graph of the request this process is running (`serve`).
+GRAPH: "RunnerGraph | None" = None
+
+
+def serve(link) -> None:
+    """Start a request on ``link``: every replacement below talks to this one."""
+    global GRAPH
+    GRAPH = RunnerGraph(link)
 
 
 def ipc_event(cls, event, location, *rest):
@@ -110,6 +122,8 @@ class IPCEnvoy(Envoy):
             pass
         finally:
             self.interleaver.cancel()
+            # The graphs behind what this trace gave the model go with it.
+            GRAPH.end_trace()
         return result
 
     def __call__(self, *args, hook=False, **kwargs):
@@ -197,16 +211,13 @@ def ipc_recursive_source(self: SourceEnvoy) -> IPCSource:
     the callable (#312): it classifies the live value with base nnsight's own
     checks and builds the instrumented copy into its own ``sourced`` at the
     serve moment (``controls.serve_recursive_source``), then ships either
-    the one-level reply shape (names/lines/source) or a
-    ``SourceRefused(message)`` carrying the base ``SourceNotAvailable``
-    wording — raised here from this worker's own frame, exactly as the trusted
-    path raises it. Recursive source is ``IPCSource`` all the way down.
+    the one-level reply shape (names/lines/source) or a ``SourceNotAvailable``
+    with the base wording — raised here from this worker's own frame, exactly
+    as the trusted path raises it. Recursive source is ``IPCSource`` all the way down.
 
     The description is memoized in ``sourced`` under the same per-run scope the
     base property uses (cleared on interleaver entry), so a later access this
     run — a ``tracer.iter`` step — doesn't park on an op that already fired.
-    The description holds no tensors, so the runner's check for an edited read
-    never sends it back.
     """
     try:
         mediator = Mediator.current(f"{self.path}.source")
@@ -222,8 +233,8 @@ def ipc_recursive_source(self: SourceEnvoy) -> IPCSource:
     if interleaver.sourced.get(self.path) is None:
         getcurrent().parent.switch(Source(self.path))
         described = Mediator.value(f"{self.path}.fn")
-        if isinstance(described, SourceRefused):
-            raise SourceNotAvailable(described.message)
+        if isinstance(described, SourceNotAvailable):
+            raise described
         interleaver.sourced[self.path] = described
     return IPCSource(self.envoy, self.path, interleaver.sourced[self.path])
 
@@ -258,29 +269,175 @@ def ipc_cache(self, *args, **kwargs):
     return view
 
 
-# No backward passes on the untrusted path. The model's forward, and the graph a
-# backward would walk, run on the host, and a value read from the model arrives
-# here as a fresh leaf, so a backward gets no gradients from the model. Left to
-# itself it fails opaquely (`with loss.backward(): act.grad` dangles into an
-# OutOfOrderError naming a tensor id) or not at all (a bare `loss.backward()`
-# leaves every `.grad` None). Refuse it at the call and say why.
-NO_BACKWARD = (
-    "Backward passes need trusted access. This request is untrusted, so it ran "
-    "in a sandbox without the model's computation graph, where gradients do not "
-    "flow back into the model. To run backward passes, ask the maintainers of "
-    "this NDIF server for trusted access."
+# ------------------------------------------------------------------ backward passes
+
+NO_GRAD_CALL = (
+    "torch.autograd.grad is not supported on untrusted requests. Use "
+    "loss.backward() and read .grad instead, or ask the maintainers of this "
+    "NDIF server for trusted access."
+)
+
+NO_HOOK = (
+    "On the untrusted path, register_hook() and retain_grad() are not "
+    "supported on a value read from the model. Read its gradient in a backward "
+    "block instead:\n\n    with loss.backward():\n        grad = act.grad"
 )
 
 
-def refusal():
-    # A new function per name, not one shared: torch._dynamo keys its rules by
-    # object, gives `torch.autograd.backward` and `torch.autograd.grad` different
-    # ones, and asserts when one object turns up under both. transformers imports
-    # dynamo mid-request.
-    def refuse_backward(*args, **kwargs):
-        raise NotImplementedError(NO_BACKWARD)
+def refuse_grad(*args, **kwargs):
+    # `torch.autograd.grad` returns gradients where `backward` leaves them on
+    # leaves, and run here it would see the runner's half of the graph only.
+    raise NotImplementedError(NO_GRAD_CALL)
 
-    return refuse_backward
+
+def refuse_on_reads(original):
+    """``original``, a method of ``torch.Tensor``, refused on a value read from
+    the model. Its hook would be on the runner's tensor, where the model's
+    gradient never arrives, so it would silently not run."""
+
+    def method(tensor, *args, **kwargs):
+        if GRAPH is not None and GRAPH.link.held(tensor) is not None:
+            raise NotImplementedError(NO_HOOK)
+        return original(tensor, *args, **kwargs)
+
+    return method
+
+
+def grad_property():
+    """``Tensor.grad`` while a backward block runs.
+
+    The gradient of a tensor the model has is on the host, so reading or
+    assigning ``.grad`` parks on ``grad.{id}`` and the host serves it when its
+    backward gets there. That is one exchange. A tensor that never left the
+    runner has its whole gradient only when the pass is over.
+    """
+
+    def location(tensor) -> str:
+        ident = GRAPH.position(tensor)
+        if ident is None:
+            raise NotImplementedError(
+                "On the untrusted path, inside a `with loss.backward():` block, "
+                "`.grad` is served only for values the model has: ones read from "
+                "it or given to it. Read this tensor's `.grad` after the block."
+            )
+        if not tensor.requires_grad:
+            # What torch says in process, where nnsight puts a hook on the tensor.
+            raise RuntimeError(
+                "cannot register a hook on a tensor that doesn't require gradient"
+            )
+        return f"grad.{ident}"
+
+    def getter(tensor):
+        return Mediator.value(location(tensor))
+
+    def setter(tensor, value):
+        Mediator.swap(location(tensor), value)
+
+    return property(getter, setter)
+
+
+class IPCBackwardTracer(BackwardTracer):
+    """``with loss.backward():`` in the runner. The block runs as one more
+    worker of the trace, which the host drives while its backward runs."""
+
+    def execute(self, code) -> None:
+        frame = self.info.frame
+        block = Mediator(code, frame.f_globals, dict(frame.f_locals))
+        run_backward(self.tensor, *self.args, block=block, **self.kwargs)
+        push_result(frame, block.lcls)
+
+
+def run_backward(
+    tensor, gradient=None, retain_graph=None, create_graph=False, inputs=None, block=None
+):
+    """A backward pass the block started: the runner's half, then the host's.
+
+    The runner's half ends where its graph meets the host's
+    (``RunnerGraph.through``). The rest is a `Backward` request: the host runs
+    one backward from those tensors, calling back for the gradients of anything
+    the block gave the model, and drives ``block`` if there is one. It answers
+    with what its leaves collected, which is added to the runner's.
+
+    Inside a trace the request is a park, like any other the host answers.
+    Between two traces of a session there is no worker to park, and it is a
+    message of its own.
+    """
+    if create_graph or inputs is not None:
+        raise NotImplementedError(
+            "`create_graph` and `inputs` are not supported on the untrusted path."
+        )
+    try:
+        worker = Mediator.current("backward()")
+    except ValueError:
+        worker = None
+    if block is not None and worker is None:
+        raise NotImplementedError(
+            "`with loss.backward():` outside a trace is not supported on the "
+            "untrusted path."
+        )
+    graph = GRAPH
+    if graph.running:
+        raise NotImplementedError(
+            "On the untrusted path, a backward cannot start inside a "
+            "`with loss.backward():` block."
+        )
+    reached = graph.through([tensor], None if gradient is None else [gradient])
+    for ident in reached:
+        graph.check(ident)
+    if not reached and block is None:
+        return  # nothing of the model's is behind this tensor
+    index = first = None
+    original = torch.Tensor.grad
+    graph.running = True
+    try:
+        if block is not None:
+            interleaver = worker.interleaver
+            index = len(interleaver.mediators)
+            interleaver.mediators.append(block)
+            torch.Tensor.grad = grad_property()
+            # To its first park, which rides in the request.
+            block.start(interleaver)
+            first = block.pending
+        request = Backward(reached, retain_graph, index, first)
+        if worker is not None:
+            answer = getcurrent().parent.switch(request)
+        else:
+            (answer,) = graph.link.request(request, Reply).args
+        if isinstance(answer, Exception):
+            raise answer
+        graph.restore(answer)
+    finally:
+        torch.Tensor.grad = original
+        graph.running = False
+
+
+def ipc_backward(tensor, *args, **kwargs):
+    """``Tensor.backward`` in the runner: a tracer when it opens a ``with``
+    block, and `run_backward` when it is a plain call."""
+    tracer = IPCBackwardTracer(tensor, None, *args, **kwargs)
+    try:
+        tracer.capture()
+    except WithBlockNotFoundError:
+        pass
+    else:
+        return tracer
+    # Outside the `except`, so that an error from the backward is not chained
+    # to nnsight's WithBlockNotFoundError.
+    return run_backward(tensor, *args, **kwargs)
+
+
+def ipc_autograd_backward(tensors, grad_tensors=None, retain_graph=None, **kwargs):
+    """``torch.autograd.backward`` in the runner, routed like ``Tensor.backward``."""
+    if isinstance(tensors, torch.Tensor):
+        tensors = [tensors]
+        grad_tensors = None if grad_tensors is None else [grad_tensors]
+    if len(tensors) != 1:
+        raise NotImplementedError(
+            "On the untrusted path, a backward starts from one tensor at a time."
+        )
+    return run_backward(
+        tensors[0], None if grad_tensors is None else grad_tensors[0], retain_graph, **kwargs
+    )
 
 
 def install() -> None:
@@ -302,8 +459,12 @@ def install() -> None:
     Envoy.source = property(ipc_module_source)
     InterleavingTracer.cache = ipc_cache
     # `Tensor.backward` is where nnsight's `with loss.backward():` starts too, so
-    # this replaces nnsight's patch as well; the other two are torch's direct
-    # entry points.
-    torch.Tensor.backward = refusal()
-    torch.autograd.backward = refusal()
-    torch.autograd.grad = refusal()
+    # this replaces nnsight's patch as well. Two distinct functions for the two
+    # in `torch.autograd`: torch._dynamo keys its rules by object, gives
+    # `backward` and `grad` different ones, and asserts when one object turns
+    # up under both. transformers imports dynamo mid-request.
+    torch.Tensor.backward = ipc_backward
+    torch.autograd.backward = ipc_autograd_backward
+    torch.autograd.grad = refuse_grad
+    torch.Tensor.register_hook = refuse_on_reads(torch.Tensor.register_hook)
+    torch.Tensor.retain_grad = refuse_on_reads(torch.Tensor.retain_grad)

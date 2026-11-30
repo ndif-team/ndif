@@ -85,12 +85,6 @@ needs to change is in the methods it calls:
 | `restart()` | `ray.kill(..., no_restart=False)` for a fresh CUDA context | you hold resources that would outlive the actor; release them, then `super().restart()` |
 | `commit()` | nothing | something must happen exactly between "the block built" and "the block runs" — `TPModelDeployment.commit` releases the other ranks there |
 
-`SandboxHost` (`src/ndif/services/ray/sandbox/model.py`) adds two more, called by its
-`run_in_runner` around sending the block to a runner: `before_payload(request,
-sandbox, seed)` and `after_payload()`. They are no-ops for one host; the
-tensor-parallel actor uses them to tell its shards where the runner is, then release
-them into the forward.
-
 > **If you call `cancel()` yourself**, mind the `reason`. Unset means "genuinely
 > cancelled": the user is told and the request stops. Pass `KILL_REASON_PREEMPTED`
 > only when the request is blameless and still runnable — `run` then raises
@@ -138,12 +132,9 @@ Replace `execute` only and you get all of this for free. Go further and keep it:
 `SandboxModelDeployment` is the reference implementation: the model loads on the host
 through the base, an untrusted request's block runs in a separate runner process, and
 it overrides seams and nothing else. Read it in
-`src/ndif/services/ray/sandbox/model.py` (240 lines) and the walk-through in
+`src/ndif/services/ray/sandbox/model.py` (about 220 lines) and the walk-through in
 [Sandbox internals](sandbox-internals.md#the-actors-seams). What to copy:
 
-- **Put shared hosting logic in a mixin.** `SandboxHost` holds everything about
-  hosting a runner; `SandboxModelDeployment` mixes it over `BaseModelDeployment`, and
-  `SandboxedTPModelDeployment` (`src/ndif/services/ray/tp/model.py`) mixes the same one over `TPModelDeployment`.
 - **Delegate rather than duplicate.** The trusted branch of `execute` is
   `super().execute(request)` — one in-process path, not two.
 - **Extend, don't replace.** `interrupt`, `cleanup` and `restart` do their own work
@@ -152,7 +143,7 @@ it overrides seams and nothing else. Read it in
   actor hands the bytes back with no unpickle/repickle round trip.
 - **Keep the engine out of the actor.** `SandboxDriver`
   (`src/ndif/services/ray/sandbox/driver.py`) drives the model for a runner and knows
-  nothing about Ray or requests, which is what lets a tensor-parallel shard reuse it.
+  nothing about Ray or requests, which is what lets a test be a host.
 
 ## Selecting your actor
 

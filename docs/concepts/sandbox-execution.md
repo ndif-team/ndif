@@ -3,7 +3,7 @@ title: Sandbox Execution
 one_liner: Why a request's traced block runs in a separate process from the model, how the two stay in lockstep over a socket, and what that means for your code.
 tags: [concepts, sandbox, ray]
 related: [docs/developing/sandbox-internals.md, docs/concepts/request-lifecycle.md, docs/concepts/auth-and-limits.md, docs/developing/model-actor.md, docs/reference/error-messages.md]
-sources: [src/ndif/services/ray/sandbox/model.py, src/ndif/services/ray/sandbox/adapters.py, src/ndif/services/ray/sandbox/controls.py, src/ndif/services/ray/sandbox/execute.py, src/ndif/services/ray/sandbox/host.py, src/ndif/services/api/auth.py, src/ndif/common/schema/request.py, src/ndif/services/ray/sandbox/egress.py]
+sources: [src/ndif/services/ray/sandbox/model.py, src/ndif/services/ray/sandbox/wire.py, src/ndif/services/ray/sandbox/share.py, src/ndif/services/ray/sandbox/adapters.py, src/ndif/services/ray/sandbox/controls.py, src/ndif/services/ray/sandbox/execute.py, src/ndif/services/ray/sandbox/host.py, src/ndif/services/api/auth.py, src/ndif/common/schema/request.py, src/ndif/common/errors.py, src/ndif/services/ray/sandbox/egress.py]
 ---
 
 # Sandbox Execution
@@ -42,11 +42,18 @@ bare `just up` never exercises the sandbox unless a request sends
 `tags: []` — and which actor classes fork at all are in
 [Auth and Limits](auth-and-limits.md#the-trusted-flag).
 
+The model has to be on a GPU, because the two processes share activations as GPU
+memory. An untrusted request to a model that is not on a GPU fails with
+`UntrustedOnCPUError` (`src/ndif/common/errors.py`), raised by
+`SandboxModelDeployment.run_in_runner`.
+
 The sandbox reuses nnsight's own mediator, batching, and cache machinery rather
-than reimplementing it, so activations behave as they do in-process. Weights and
-gradients do not: on the untrusted path weight reads fail, weight edits and
-training loops are no-ops, and gradients are unsupported, because the runner
-holds a weightless meta model and the backward runs on the host (see
+than reimplementing it, so activations behave as they do in-process. Backward
+passes over activations and over the block's own tensors match the trusted path,
+with some forms refused. Weights do not behave as they do in-process: on the
+untrusted path weight reads fail, weight edits and training loops over the
+model's parameters are no-ops, and gradients of the weights are refused, because
+the runner holds a weightless meta model (see
 [what the untrusted path cannot do](auth-and-limits.md#the-trusted-flag)).
 
 ## The picture
@@ -62,15 +69,16 @@ flowchart LR
   end
   M --- X
   X <-->|"Unix socket: resume / park"| W
+  M -. "GPU memory of the values a worker reads" .- W
 ```
 
 Each `tracer.invoke(...)` block (and each registered edit) becomes one **greenlet
 worker** in the runner process. A worker runs until it needs something from the
 model — say `model.transformer.h[0].output` — then **parks** on that location and
 stops. On the host, one proxy per worker sits inside the model's real interleaver.
-When the forward pass reaches a location a worker is parked on, the proxy sends
-the value across, the worker wakes up, runs to its next park, and hands control
-back. The forward pass then continues.
+When the forward pass reaches a location a worker is parked on, the proxy hands
+the worker the value, the worker wakes up, runs to its next park, and hands
+control back. The forward pass then continues.
 
 The turn-taking is exactly nnsight's local behavior, with a socket round trip
 where a greenlet switch would be. Workers still do not run in parallel; they still
@@ -79,11 +87,17 @@ worker asked for something the model already ran past.
 
 ## What crosses, and what doesn't
 
+The socket carries messages. A tensor on a GPU does not cross as bytes: the
+message carries an id and where the tensor's memory is, and the other process
+builds a tensor over the same memory (`src/ndif/services/ray/sandbox/wire.py`
+`Link.describe`; `src/ndif/services/ray/sandbox/share.py` `export`). A tensor
+that is not on a GPU crosses as a copy.
+
 | Crosses the socket | Stays put |
 |---|---|
 | the serialized request payload (host → runner, once) | the model, its weights, and its module tree — host only |
-| an activation a worker is actually parked on, narrowed to that invoke's rows | every other activation the forward produces |
-| a worker's replacement value on a swap, and a value it was handed and edited in place (written back so the edit lands) | invoke inputs: they ship raw and the host's tokenizer / pipeline assembles them (the runner's own tokenizer is a local copy, used only by the block) |
+| for an activation a worker is actually parked on, an id and where its memory is, narrowed to that invoke's rows; the worker's tensor is over the forward's own memory | every other activation the forward produces |
+| for a worker's replacement value on a swap, an id and where its memory is; the forward uses the tensor where the runner allocated it. An in-place edit of a value the worker read sends nothing | invoke inputs: they ship raw and the host's tokenizer / pipeline assembles them (the runner's own tokenizer is a local copy, used only by the block) |
 | ad-hoc module calls (`model.lm_head(h)`) as a request/response | the module itself — the host runs its forward and returns the output |
 | `tracer.cache()` hits, filtered and moved off-device on the host | untargeted locations — a cache never ships what it wouldn't keep |
 | the block's stdout, one line at a time, surfaced as `LOG` responses | — |
@@ -98,36 +112,36 @@ still a message, because the meta modules have no values to give.
 
 ## What it implies
 
-**Latency is per-interaction, not per-request.** A read is one socket round trip:
-the value goes out, and the worker's next park comes back. A read the block edits
-in place also pickles the value a second time, to send it back. A trace that
-reads one layer costs almost nothing extra; a trace that reads every layer on
-every generated token pays that per location per step. A location no worker is
-parked on costs nothing — it never crosses. If a trace is slower than expected,
-count its parks, not its lines.
+**Latency is per-interaction, not per-request.** A read is one socket round trip
+that carries no values: a resume goes out, and the worker's next park comes back.
+An in-place edit sends nothing. A trace that reads one layer costs almost nothing
+extra; a trace that reads every layer on every generated token pays that per
+location per step. A location no worker is parked on costs nothing — it never
+crosses. If a trace is slower than expected, count its parks, not its lines.
 
-**Values you read are copies.** A tensor handed to your block was pickled out of
-the host process and rebuilt in the runner. In-place edits still work: the runner
-sends an edited copy back before the model moves on, and the host writes its
-tensors into the model's own, so the edit reaches everything the forward does with
-them. Two things do not cross: an in-place edit made after the block's next
-interaction with the model (a read, a swap, a module call), and a different
-object put into a container you read (`kwargs["mask"] = None`). For the second,
-assign the location instead (`layer.inputs = ...`).
+**Values you read are the forward's own tensors.** A GPU tensor handed to your
+block is a tensor over the host's memory. An in-place edit (`output[:] = 0`)
+lands on the host at that moment, whenever the block makes it, and reaches
+everything the forward does with that tensor. A tensor that is not on a GPU
+crosses as a copy, and an in-place edit of a copy stays in the process that made
+it. A container you read is a new container, so a different object put into it
+(`kwargs["mask"] = None`) changes only the block's own; assign the location
+instead (`layer.inputs = ...`).
 
-**An in-place edit of a weight is refused.** A value you read can hold one of
+**An in-place edit of a weight is lost.** A value you read can hold one of
 the model's own weights or buffers: an argument of an operation under `.source`
 (the `weight` passed to `F.layer_norm`), or the input or output of a module that
-passes the tensor on. Written back, an edit of it would stay in the model for
-every later request, so the host does not apply it and the request fails with a
-sentence that says so. To change such a value for one forward pass, assign the
-location a new value.
+passes the tensor on. Shared, an edit of it would stay in the model for
+every later request, so the host shares a clone of any tensor stored where a
+parameter or buffer is (`src/ndif/services/ray/sandbox/wire.py` `Link.describe`).
+The edit lands on the clone and is lost, with no error. To change such a value
+for one forward pass, assign the location a new value.
 
 **Everything you touch has to be picklable, both ways.** The block itself is
 serialized by nnsight's source-based pickler (see
 `docs/developing/nnsight-integration.md`), and on top of that every value crossing
-the sandbox socket is cloudpickled. A closure over an unpicklable object fails
-here even if it would have worked in-process.
+the sandbox socket is pickled, with each tensor in it replaced as above. A closure
+over an unpicklable object fails here even if it would have worked in-process.
 
 **Your code is ordinary Python otherwise.** It runs in a real Python process: it
 can import, allocate, and print. It does *not* inherit the actor's environment —
@@ -138,8 +152,8 @@ nothing else.
 
 ## What the separation is — and is not
 
-- **It is** a separate OS process that reaches the actor only through a narrow
-  message protocol, with no handle on the actor's Python objects or the model.
+- **It is** a separate OS process that reaches the actor's Python objects only
+  through a narrow message protocol, with no handle on them or on the model.
 - **It is** fresh per request: the pool hands out a runner that has never run user
   code and stops it when the request ends, so compiled blocks, globals, and module
   state do not carry from one request to the next. Runners are forked from a
@@ -153,6 +167,13 @@ nothing else.
   fetch
   ([Configuration](../operating/configuration.md#confining-untrusted-code-to-an-egress-proxy)).
   Unset, which is the default, a block has the host's network.
+- **It is not** a separation of GPU memory. The runner is handed pieces of the
+  actor's CUDA allocations, and CUDA opens an allocation whole. PyTorch places
+  many tensors in each allocation, so the runner can read and write whatever
+  shares an allocation with a tensor it was given: other activations, and the
+  model's weights. The clone of a weight keeps a block from editing one by
+  accident and does not stop a block that goes looking. This exposure is
+  accepted.
 - **It is not** hardened beyond that. The runner is a child process with the
   actor's user, filesystem and visible GPUs. There is no seccomp filter, rlimit
   or filesystem jail, and secrets reachable by those means are not shown to be

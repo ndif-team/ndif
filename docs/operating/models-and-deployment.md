@@ -265,10 +265,9 @@ which spreads whole layers over the cards with accelerate.
 - **A TP replica is never cached.** Every rank's device is fixed at process
   start, so it cannot be parked HOT→WARM; the controller evicts it outright. Pin
   one you want to keep.
-- **The TP class replaces the actor class.** `ndif.services.ray.tp.model.TPModelActor`
-  runs untrusted code in-process; on a cluster that takes untrusted traffic use
-  `ndif.services.ray.tp.model.SandboxedTPModelActor`, which runs untrusted
-  requests in one runner process every rank hosts.
+- **The TP class replaces the actor class, and has no sandbox.**
+  `ndif.services.ray.tp.model.TPModelActor` is the only tensor-parallel actor,
+  and it runs every request in process, trusted or not.
 - **transformers >= 5.15** is required; below it a tied LM head returns logits
   `tp_size` times too wide, with a plausible argmax.
 

@@ -94,7 +94,7 @@ Not the dashboard's `jobs/` directory, which holds its cron entry points.
 The Ray actor serving one replica, named `{replica_id}:ModelActor:{model_key}` in
 the `NDIF` namespace (`Deployment.name`). In-tree: `ModelActor` (in-process),
 `SandboxModelActor` (untrusted requests in a runner), and for tensor parallelism
-`TPModelActor` / `SandboxedTPModelActor`. Chosen per deployment by
+`TPModelActor` (in-process). Chosen per deployment by
 `DeploymentConfig.actor_class`, else `NDIF_MODEL_IMPORT_PATH`. See
 [model-actor.md](../developing/model-actor.md).
 

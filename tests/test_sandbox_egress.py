@@ -8,7 +8,7 @@ tunnel on to the host it names, because a runner's start-up asks the Hub
 through it. The real proxy is not run here; its policy has
 ``test_egress_policy.py``.
 
-The tests that confine a runner use a real gpt2 on CPU, as
+The tests that confine a runner use a real gpt2 on a GPU, as
 ``test_sandbox_template.py`` does, and skip on a host that does not let the user
 create a user namespace (docker's default seccomp profile is one).
 """
@@ -240,7 +240,7 @@ def fetch_and_dial(model, port: int) -> bytes:
 def test_a_confined_block_reaches_the_proxy_and_nothing_else(model, proxy, monkeypatch):
     with model.trace(PROMPT):
         hidden = model.transformer.h[5].output.save()
-    local = hidden
+    local = hidden.cpu()
 
     monkeypatch.setenv(egress.PROXY, proxy.url)
     pool = host.Pool(size=1, model_key=model.to_model_key())

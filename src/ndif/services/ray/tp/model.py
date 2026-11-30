@@ -50,7 +50,6 @@ from ....common.telemetry import elapsed_ms
 from ....common.types import MODEL_KEY
 
 from ..deployments.modeling.base import BaseModelDeployment
-from ..sandbox.model import SandboxHost
 from ..deployments.modeling.util import set_process_limits, verify_device_placement
 from .common import (
     AbortController,
@@ -276,12 +275,7 @@ class TPModelDeployment(BaseModelDeployment):
     def _dispatch(self, request: "BackendRequestModel", seed: int) -> "tuple[bytes, float]":
         """Hand this request to the group and run it.
 
-        The seam a sandboxed subclass replaces. Everything around it in
-        :meth:`execute` — the seed, the stand-down bookkeeping, telling a shard
-        failure from a block that raised on every rank — is the same whoever runs
-        the block, so it stays there.
-
-        Here: every rank builds and runs the block itself, which is what makes the
+        Every rank builds and runs the block itself, which is what makes the
         gather decisions agree without anything being sent.
         """
         self.group.prepare(request.payload, request.compress, request.env, seed)
@@ -431,93 +425,6 @@ class TPModelDeployment(BaseModelDeployment):
     def __del__(self) -> None:
         if getattr(self, "group", None) is not None:
             self.group.stop()
-
-
-class SandboxedTPModelDeployment(SandboxHost, TPModelDeployment):
-    """A tensor-parallel actor that serves trusted *and* untrusted requests.
-
-    The fork is per request, exactly as the single-GPU sandbox actor's is: a
-    trusted block runs on every rank in-process, an untrusted one runs once in a
-    runner that every rank is a host to. That is why "sharded" and "sandboxed"
-    stay one axis for the controller rather than a four-way matrix — it picks an
-    actor by how the *weights* are placed, and each actor decides per request
-    where the *code* runs.
-
-    The untrusted path is the cheaper one to reason about, which is worth saying
-    because it looks like the exotic one. Every rank keeps its own mirror of where
-    the workers are parked, so each answers "is anyone waiting here?" locally and
-    the ranks agree about gathering without sending anything. What the runner adds
-    is a barrier: it serves each worker once for the whole group rather than once
-    per rank (see [`Fanout`][ndif.services.ray.sandbox.protocol.Fanout]).
-
-    Everything about *hosting* a runner comes from
-    [`SandboxHost`][ndif.services.ray.sandbox.model.SandboxHost]; what is left
-    here is the two moments a group needs that one host does not, and an
-    `interrupt` whose order is reversed.
-    """
-
-    def __init__(self, *args: Any, pool_size: Optional[int] = None, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        # One runner serves the whole group, so a pool entry holds `tp_size`
-        # connections: sized in *groups*, not processes.
-        self.open_pool(pool_size, peers=self.tp_size)
-
-    def _dispatch(self, request: "BackendRequestModel", seed: int) -> "tuple[bytes, float]":
-        if request.trusted:
-            return super()._dispatch(request, seed)
-        return self.run_in_runner(request, seed)
-
-    def before_payload(
-        self, request: "BackendRequestModel", sandbox: Any, seed: int
-    ) -> None:
-        """Point the shards at the runner, and seed this rank.
-
-        Order is load-bearing on both sides. This rank is already connected —
-        `run_in_runner` connects before calling this — because the runner takes
-        its *first* connection as the one that sends the payload. And the shards
-        answer READY before anything is in a collective, so a shard that cannot
-        reach the runner is a failure this rank can report without leaving anyone
-        blocked.
-        """
-        self.group.sandbox(sandbox.path, request.env, seed)
-        # This rank's own RNG, from the same number the shards and the runner get.
-        # The block runs in the runner, but the *model* still runs here, and its
-        # sampling draws from this process — so rank 0 has to be seeded for the
-        # same reason every shard is (see shard.py's SANDBOX branch). Missing it
-        # left rank 0 sampling a different token from the ranks it was about to
-        # all-reduce with.
-        seed_ranks(seed)
-
-    def after_payload(self) -> None:
-        # Releases the shards into the forward and arms the abort checkpoint. The
-        # base does this for a trusted request from inside its own `execute`;
-        # there is no base `execute` here, so the moment has to be chosen — and
-        # this is it, the last point before any rank runs anything.
-        self.commit()
-
-    def interrupt(self) -> None:
-        """Stop the group, then the runner holding its block.
-
-        The flag first, so ranks already inside a forward unwind together at the
-        shared checkpoint — the opposite order to the single-GPU host, which has
-        no collective to strand. Then the runner, which covers what the flag
-        cannot: a block stuck in plain Python, where no rank is in a forward and
-        no checkpoint will fire.
-
-        Stopping the runner is safe here in a way it would not be with one runner
-        per rank — there is a single one, so every rank's socket closes at the same
-        moment and they unwind symmetrically rather than one diverging.
-        """
-        TPModelDeployment.interrupt(self)
-        if self.execution_sandbox is not None:
-            self.execution_sandbox.stop()
-
-
-@ray.remote(num_cpus=1, max_restarts=-1)
-class SandboxedTPModelActor(SandboxedTPModelDeployment):
-    """The deployable tensor-parallel actor that also sandboxes untrusted code."""
-
-    pass
 
 
 @ray.remote(num_cpus=1, max_restarts=-1)
