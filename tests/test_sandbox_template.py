@@ -5,7 +5,7 @@ nothing. A forked runner has to behave like a started one: serve a request
 against the meta model it inherited, draw random numbers of its own, and die
 when it is stopped or its template goes away.
 
-No server and no Ray: a real gpt2 on CPU and real runner processes, as in
+No server and no Ray: a real gpt2 on a GPU and real runner processes, as in
 ``test_sandbox_iter_pins.py``.
 """
 
@@ -34,12 +34,12 @@ from ndif.services.ray.sandbox.messages import Payload
 
 
 def run(model, sandbox, blob):
-    connection = sandbox.connection()
+    link = sandbox.connection()
     try:
-        connection.send(Payload(blob, False, "torch.float32", None, {}))
-        data, _ = SandboxDriver(model, torch.float32).pump(connection)
+        link.send(Payload(blob, False, "torch.float32", {}))
+        data, _ = SandboxDriver(model, torch.float32).pump(link)
     finally:
-        connection.close()
+        link.close()
     return torch.load(io.BytesIO(data), weights_only=False)
 
 
@@ -62,7 +62,7 @@ def template(model):
 def test_a_forked_runner_serves_a_request(model, template):
     with model.trace(PROMPT):
         hidden = model.transformer.h[5].output.save()
-    local = hidden
+    local = hidden.cpu()
 
     capture = Capture()
     with model.trace(PROMPT, backend=capture):

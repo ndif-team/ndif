@@ -2,12 +2,12 @@
 
 The other harness files spawn a runner and pump it with a ``SandboxDriver``
 themselves. That leaves out what the model actor does around it:
-``SandboxHost.run_in_runner`` takes a warm runner from the pool, sends the
+``SandboxModelDeployment.run_in_runner`` takes a warm runner from the pool, sends the
 request as a ``Payload``, and hands the block's prints to the client. Only the
 live-server suites reached that code.
 
 Here a ``SandboxModelDeployment`` is built without its ``__init__`` (which loads a
-model and needs Ray's cluster), given a real gpt2 on CPU and a real pool of one
+model and needs Ray's cluster), given a real gpt2 on a GPU and a real pool of one
 runner, and asked to run a request. No server. The deployment class lives behind
 ``import ray``, so this skips where ray is not installed.
 """
@@ -26,6 +26,7 @@ pytest.importorskip("ray")
 
 from test_sandbox_iter_pins import (  # noqa: F401  (model is a fixture)
     PROMPT,
+    REPO,
     Capture,
     model,
 )
@@ -58,7 +59,7 @@ def test_a_request_runs_through_the_pool_and_its_prints_reach_the_client(model):
 
     with model.trace(PROMPT):
         hidden = model.transformer.h[5].output.save()
-    local = hidden
+    local = hidden.cpu()
 
     capture = Capture()
     with model.trace(PROMPT, backend=capture):
@@ -69,7 +70,7 @@ def test_a_request_runs_through_the_pool_and_its_prints_reach_the_client(model):
     responses = []
     try:
         data, deserialize_ms = deployment.run_in_runner(
-            request_for(capture.blob, responses), None
+            request_for(capture.blob, responses)
         )
     finally:
         deployment.discard_sandbox()
@@ -96,7 +97,7 @@ def test_a_parked_replica_keeps_no_runners_and_serves_again_once_restored(
 
     with model.trace(PROMPT):
         hidden = model.transformer.h[5].output.save()
-    local = hidden
+    local = hidden.cpu()
 
     capture = Capture()
     with model.trace(PROMPT, backend=capture):
@@ -117,10 +118,24 @@ def test_a_parked_replica_keeps_no_runners_and_serves_again_once_restored(
 
         deployment.from_cache({})
         assert deployment.pool is not parked
-        data, _ = deployment.run_in_runner(request_for(capture.blob, []), None)
+        data, _ = deployment.run_in_runner(request_for(capture.blob, []))
     finally:
         deployment.discard_sandbox()
         deployment.close()
 
     saved = torch.load(io.BytesIO(data), weights_only=False)
     assert torch.allclose(saved["hidden"], local)
+
+
+def test_a_model_on_the_cpu_refuses_an_untrusted_request():
+    # The block and the model share GPU memory, and this model has none.
+    from nnsight import TransformersModel
+
+    from ndif.common.errors import UntrustedOnCPUError
+    from ndif.services.ray.sandbox.model import SandboxModelDeployment
+
+    deployment = object.__new__(SandboxModelDeployment)
+    deployment.model = TransformersModel(REPO, task="text-generation", device="cpu", dispatch=True)
+
+    with pytest.raises(UntrustedOnCPUError, match="need a model on a GPU"):
+        deployment.run_in_runner(request_for(b"", []))

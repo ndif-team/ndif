@@ -15,10 +15,11 @@ builds what every runner needs and forks a runner per request
 (`serve_template`).
 
 Run standalone:
-    python -m ndif.services.ray.sandbox.runner <socket> <peers> <parent pid> runner|template [model_key]
+    python -m ndif.services.ray.sandbox.runner <socket> <parent pid> runner|template [model_key]
 """
 
 import contextlib
+import gc
 import os
 import signal
 import socket
@@ -28,8 +29,8 @@ import time
 import traceback
 
 from . import adapters, execute, meta
-from .messages import Print
-from .protocol import Channel, Fanout
+from .messages import Payload, Print
+from .wire import Link, recv_frame, send_frame
 
 _PARENT_POLL_S = 1.0
 
@@ -94,12 +95,9 @@ def preload_cuda() -> None:
     current card, so the request's first CUDA calls land where CUDA already is.
 
     The first thing a request does with CUDA is ``request_dtype``'s autocast
-    asking whether the card supports bf16, so that is asked here too.
-
-    It also compares two tensors. The runner compares every read with the copy
-    it kept (``IPCInterleaver.pump``), and the first ``torch.equal`` in a process
-    loads kernels, ~25 ms, for any dtype. The two have to be different
-    tensors: ``torch.equal`` of a tensor with itself runs no kernel.
+    asking whether the card supports bf16, so that is asked here too, and one
+    small tensor is made, so the first one the block makes is not the first
+    this process allocates.
     """
     import torch
 
@@ -108,8 +106,7 @@ def preload_cuda() -> None:
     try:
         torch.cuda.set_device(CUDA_DEVICE)
         torch.cuda.is_bf16_supported()
-        warm = torch.ones(2, device="cuda").add_(1)
-        torch.equal(warm, warm.clone())
+        torch.ones(2, device="cuda").add_(1)
     except Exception as error:
         # A card with no room for another context, most likely. The runner
         # still serves: its request starts CUDA itself, or never needs it.
@@ -125,8 +122,7 @@ class Writer:
     line (like the in-process ``LogStream``) so a lone ``"\\n"`` from ``print``
     doesn't become an empty LOG. ``flush`` drains a trailing partial line.
 
-    Takes anything that can `send` a message, so the same writer serves one host or
-    a whole group of them."""
+    """
 
     def __init__(self, connection):
         self.connection = connection
@@ -145,21 +141,6 @@ class Writer:
             self.buffer = ""
 
 
-def _hung_up(sock) -> bool:
-    """Whether the peer has already closed, without consuming anything it sent.
-
-    A closed peer reads as end-of-stream; one that is connected but has not
-    spoken yet has nothing to read, which is the ordinary state of a host waiting
-    for the group to assemble.
-    """
-    try:
-        return sock.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
-    except BlockingIOError:
-        return False
-    except OSError:
-        return True
-
-
 def build(model_key: "str | None") -> None:
     """What a runner process does once before it serves, and a forked runner
     inherits.
@@ -171,6 +152,12 @@ def build(model_key: "str | None") -> None:
     runner is genuinely ready — the pool's readiness wait covers the build.
     Without a key those ids resolve to ``None``, which is what a standalone
     runner gets.
+
+    Last, it takes everything the build left in memory out of the garbage
+    collector's reach (``gc.freeze``). None of it is garbage, and a full
+    collection that walks it takes ~90 ms, which otherwise lands in the middle
+    of some request. In a template it also keeps a collection in a forked
+    runner from writing to pages the fork shares with it.
 
     A build that fails is reported and then ignored, on purpose. The map is an
     optimization: with none, every id resolves to ``None`` and the runner serves
@@ -192,6 +179,7 @@ def build(model_key: "str | None") -> None:
                 file=sys.stderr,
                 flush=True,
             )
+    gc.freeze()
 
 
 def listen(path: str) -> socket.socket:
@@ -204,75 +192,47 @@ def listen(path: str) -> socket.socket:
 
 
 class Runner:
-    """Serves user code over a Unix socket.
+    """Serves user code over a Unix socket, one request for each connection."""
 
-    ``peers`` is how many hosts drive one request. One is the ordinary case: a
-    single model actor. Several means the hosts are *ranks of one model* — they run
-    the same forward, joined by collectives, so the block must be run once for all
-    of them and every reply must reach all of them. `Fanout` is what makes that the
-    same code as the single case.
-    """
-
-    def __init__(self, path: str, peers: int = 1):
+    def __init__(self, path: str):
         self.path = path
-        self.peers = peers
         if PRELOAD_CUDA:
             preload_cuda()
         self.socket = listen(path)
 
     def serve(self):
         while True:
-            channels = []
+            sock, _ = self.socket.accept()
             try:
-                while len(channels) < self.peers:
-                    sock, _ = self.socket.accept()
-                    if _hung_up(sock):
-                        # `spawn` probes the socket to learn this process is up,
-                        # by connecting and closing again. With one peer that
-                        # probe merely caused a failed exchange and a retry; with
-                        # several it would take one of the group's places and the
-                        # runner would wait forever for a host that already left.
-                        sock.close()
-                        continue
-                    channels.append(Channel(sock))
-                self.handle(channels)
+                self.handle(Link(sock, first=1))
             except Exception as error:
-                # A dropped probe or a failing exchange must not kill the loop.
+                # A failing exchange must not kill the loop.
                 print(f"runner: {error}", file=sys.stderr, flush=True)
             finally:
-                for channel in channels:
-                    channel.close()
+                sock.close()
 
-    def handle(self, channels):
-        # The payload comes from the first host only -- every host would send the
-        # same bytes, and the block is deserialized once here regardless.
-        #
-        # "First" is by connection order, so the host that sends the payload has to
-        # be the one that connects first. Under tensor parallelism rank 0 opens its
-        # connection before it tells the shards where the runner is, which orders
-        # them by construction.
-        leader = channels[0]
-        connection = Fanout(channels) if len(channels) > 1 else leader
+    def handle(self, link):
         # The host sends the request (a `Payload`); deserialize and run it here
         # (execute.run reports its own End or Failed). All stdout *and stderr* from the
         # traced block is forwarded to the host as `Print` messages — stderr because
         # that is where `warnings.warn` goes, and a warning only the runner sees is
         # a warning nobody reads. Separate writers so their partial lines don't
         # interleave.
-        payload = leader.recv()
-        with contextlib.redirect_stdout(Writer(connection)):
-            with contextlib.redirect_stderr(Writer(connection)):
+        try:
+            payload = link.receive(Payload)
+        except ConnectionError:
+            # `spawn` probes the socket to learn this process is up, by
+            # connecting and closing again.
+            return
+        adapters.serve(link)
+        with contextlib.redirect_stdout(Writer(link)):
+            with contextlib.redirect_stderr(Writer(link)):
                 execute.run(
-                    connection,
-                    payload.blob,
-                    payload.compress,
-                    payload.dtype,
-                    payload.seed,
-                    payload.env,
+                    link, payload.blob, payload.compress, payload.dtype, payload.env
                 )
 
 
-def serve_template(path: str, peers: int, parent: int) -> None:
+def serve_template(path: str, parent: int) -> None:
     """Fork a runner for each request, from a process that has already built.
 
     A runner started from nothing takes ~4 s, nearly all of it imports and the
@@ -312,16 +272,15 @@ def serve_template(path: str, peers: int, parent: int) -> None:
                 sys.exit(1)
             continue
         try:
-            channel = Channel(sock)
-            command, _, argument = channel.recv().partition(" ")
+            command, _, argument = bytes(recv_frame(sock)).decode().partition(" ")
             if command == "fork":
                 pid = os.fork()
                 if pid == 0:
                     listener.close()
                     sock.close()
-                    serve_forked(argument, peers, template)
+                    serve_forked(argument, template)
                 children.add(pid)
-                channel.send(str(pid))
+                send_frame(sock, str(pid).encode())
             elif command == "kill" and int(argument) in children:
                 os.kill(int(argument), signal.SIGKILL)
         except ConnectionError:
@@ -332,12 +291,12 @@ def serve_template(path: str, peers: int, parent: int) -> None:
             sock.close()
 
 
-def serve_forked(path: str, peers: int, template: int) -> None:
+def serve_forked(path: str, template: int) -> None:
     """The child side of a fork: a runner of its own, which never returns."""
     try:
         die_with_parent(template)
         reseed()
-        Runner(path, peers).serve()
+        Runner(path).serve()
     except BaseException:
         traceback.print_exc()
     finally:
@@ -378,13 +337,13 @@ def cuda_started(pid="self") -> bool:
 
 
 if __name__ == "__main__":
-    # <socket> <peers> <parent pid> runner|template [model_key]
-    path, peers, parent, mode = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
-    model_key = sys.argv[5] if len(sys.argv) > 5 else None
+    # <socket> <parent pid> runner|template [model_key]
+    path, parent, mode = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+    model_key = sys.argv[4] if len(sys.argv) > 4 else None
     if mode == "template":
         build(model_key)
-        serve_template(path, peers, parent)
+        serve_template(path, parent)
     else:
         die_with_parent(parent)
         build(model_key)
-        Runner(path, peers).serve()
+        Runner(path).serve()

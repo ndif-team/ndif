@@ -17,7 +17,7 @@ import uuid
 from typing import Optional, Tuple
 
 from . import egress
-from .protocol import Channel, signature_of
+from .wire import Link, recv_frame, send_frame
 
 # The dir containing the top-level ``ndif`` package, so the runner (which runs as
 # ndif.services.ray.sandbox.runner) can import ndif.* and reuse its helpers.
@@ -40,19 +40,22 @@ _PACKAGE_ROOT = os.path.dirname(
 #
 # * the loader and locale basics, so python and its extensions start at all;
 # * `CUDA_VISIBLE_DEVICES`, because the block computes on GPU and its device
-#   numbering has to match the host it is driving -- under tensor parallelism a
-#   device index is a position in this list, not a physical card;
+#   numbering has to match the host it is driving: the two share GPU memory by
+#   card index (`share.py`);
 # * cache locations, so a block that touches the Hub or torch.hub finds the
 #   shared cache instead of downloading into the container;
 # * the thread count an operator tuned for the box;
 # * `NDIF_SANDBOX_PRELOAD_CUDA`, the operator's choice of whether a waiting
 #   runner starts CUDA early (`runner.PRELOAD_CUDA`).
 #
-# What it deliberately drops, beyond the credentials: `RANK`, `LOCAL_RANK`,
-# `WORLD_SIZE`, `MASTER_ADDR` and `MASTER_PORT`. Rank 0 sets those on itself to
-# join the process group, and a runner spawned from it used to inherit them and
-# start life claiming to be rank 0 of a group it is not in -- which accelerate
-# and transformers both read to decide they are in a distributed launch.
+# What it deliberately drops, beyond the credentials:
+#
+# * `PYTORCH_CUDA_ALLOC_CONF`. A runner's allocator has to be the default one,
+#   because memory from `expandable_segments` cannot be shared with the host
+#   (`share.py`).
+# * `RANK`, `LOCAL_RANK`, `WORLD_SIZE`, `MASTER_ADDR` and `MASTER_PORT`, which
+#   accelerate and transformers both read to decide they are in a distributed
+#   launch.
 RUNNER_ENV: Tuple[str, ...] = (
     "PATH",
     "LD_LIBRARY_PATH",
@@ -79,44 +82,6 @@ def runner_env() -> dict:
     }
 
 
-class Connection(Channel):
-    """The host's end of a runner channel: a `Channel` that connects to the
-    runner's socket."""
-
-    @classmethod
-    def open(cls, path: str, timeout: float = 60.0) -> "Connection":
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-        sock.connect(path)
-        sock.settimeout(None)
-        return cls(sock)
-
-
-class FollowerConnection(Connection):
-    """A host whose turn at the barrier matters but whose payload never does.
-
-    [`Fanout`][ndif.services.ray.sandbox.protocol.Fanout] waits for every peer,
-    compares signatures, and returns **peer 0's** message — so every other peer's
-    payload is deserialized and dropped. Under tensor parallelism those payloads
-    are whole activations, identical on every rank because the gather already made
-    them whole, so at degree 8 seven eighths of this leg was tensors serialized,
-    sent, rebuilt and discarded.
-
-    This sends the signature alone, which is the type of the message. The barrier
-    is untouched: still one message per event per peer, in the same order, so a
-    peer that resumed a worker while another finished is still caught. What is
-    given up is the *option* of ever comparing payloads across ranks — which was
-    never taken, since the signature defaults to the type and comparing whole
-    tensors at every location would cost more than the interleave it guards.
-
-    Every tensor-parallel shard is a follower by construction; rank 0 is the actor
-    and always the leader, which is why this needs no rank plumbing.
-    """
-
-    def send(self, value) -> None:
-        super().send(signature_of(value))
-
-
 class Sandbox:
     """A running runner process, reachable over its Unix socket.
 
@@ -129,8 +94,9 @@ class Sandbox:
         self.process = process
         self.template = template
 
-    def connection(self, timeout: float = 60.0) -> Connection:
-        return Connection.open(self.path, timeout)
+    def connection(self, timeout: float = 60.0) -> Link:
+        """The host's end of a link to this runner."""
+        return Link.connect(self.path, first=0, timeout=timeout)
 
     def stop(self) -> None:
         """Kill the runner and return without waiting for it to exit.
@@ -158,7 +124,6 @@ def spawn(
     python: str = sys.executable,
     quiet: bool = True,
     timeout: float = 30.0,
-    peers: int = 1,
     model_key: Optional[str] = None,
     template: bool = False,
     device: int = 0,
@@ -166,16 +131,11 @@ def spawn(
 ) -> Sandbox:
     """Launch a runner process and wait until its socket is accepting.
 
-    ``peers`` is how many hosts will drive each request. Above one they are
-    ranks of one model and the runner waits for all of them before it starts
-    (see `Runner`); the runner has to be told at launch because it accepts the
-    connections before anyone has said anything.
-
     ``model_key`` is the checkpoint the runner builds its *meta* model from, so
     the payload's ``Module:<path>`` / ``Tokenizer`` ids resolve to weightless
-    local objects rather than to ``None``. It is told at launch for the same
-    reason ``peers`` is, and because the build is what the readiness wait is
-    mostly waiting for. Omitted, the runner resolves those ids to ``None`` — the
+    local objects rather than to ``None``. It is told at launch because the
+    build is what the readiness wait is mostly waiting for. Omitted, the runner
+    resolves those ids to ``None`` — the
     behaviour before meta models, and what a standalone runner gets. Whether
     the checkpoint's own code may run during that build is in the key.
 
@@ -201,10 +161,8 @@ def spawn(
     env["PYTHONPATH"] = os.pathsep.join(
         filter(None, [_PACKAGE_ROOT, env.get("PYTHONPATH", "")])
     )
-    # See the note in tp/common.rank_env: a runner is another process whose hash
-    # randomization would make a block's set/dict iteration order differ from the
-    # host's, and — under tensor parallelism, where every rank hosts the same runner — from
-    # its peers'.
+    # A runner is another process, whose hash randomization would make a
+    # block's set/dict iteration order differ from the host's.
     env["PYTHONHASHSEED"] = "0"
     # tokenizers encodes on one thread. Its thread pool does not survive a fork:
     # the fork has the pool's state and none of its threads, so a runner forked
@@ -224,7 +182,6 @@ def spawn(
     argv = [
         *launch,
         path,
-        str(peers),
         str(os.getpid()),
         "template" if template else "runner",
     ]
@@ -292,7 +249,6 @@ class Template:
         self,
         python: str = sys.executable,
         quiet: bool = True,
-        peers: int = 1,
         model_key: Optional[str] = None,
         timeout: float = 300.0,
         device: int = 0,
@@ -302,7 +258,6 @@ class Template:
             python,
             quiet,
             timeout,
-            peers,
             model_key,
             template=True,
             device=device,
@@ -312,12 +267,9 @@ class Template:
     def fork(self, timeout: float = 60.0) -> Sandbox:
         """A new runner, accepting connections."""
         path = socket_path()
-        connection = Connection.open(self.server.path)
-        try:
-            connection.send(f"fork {path}")
-            pid = int(connection.recv())
-        finally:
-            connection.close()
+        with self.command() as sock:
+            send_frame(sock, f"fork {path}".encode())
+            pid = int(recv_frame(sock))
         sandbox = Sandbox(path, pid, self)
         try:
             wait_for(path, lambda: not running(pid), timeout)
@@ -328,13 +280,17 @@ class Template:
 
     def kill(self, pid: int) -> None:
         try:
-            connection = Connection.open(self.server.path)
+            with self.command() as sock:
+                send_frame(sock, f"kill {pid}".encode())
         except OSError:
-            return  # the template is gone, and its runners go with it
-        try:
-            connection.send(f"kill {pid}")
-        finally:
-            connection.close()
+            pass  # the template is gone, and its runners go with it
+
+    def command(self, timeout: float = 60.0) -> socket.socket:
+        """A connection to the template, for one command."""
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect(self.server.path)
+        return sock
 
     def close(self) -> None:
         self.server.stop()
@@ -363,14 +319,12 @@ class Pool:
         size: int = 2,
         python: str = sys.executable,
         quiet: bool = True,
-        peers: int = 1,
         model_key: Optional[str] = None,
         device: int = 0,
     ):
         self.size = size
         self.python = python
         self.quiet = quiet
-        self.peers = peers
         self.model_key = model_key
         self.device = device
         proxy = os.environ.get(egress.PROXY)
@@ -397,7 +351,6 @@ class Pool:
                     self.template = Template(
                         self.python,
                         self.quiet,
-                        self.peers,
                         self.model_key,
                         device=self.device,
                         door=self.door,
@@ -415,7 +368,6 @@ class Pool:
             return spawn(
                 python=self.python,
                 quiet=self.quiet,
-                peers=self.peers,
                 model_key=self.model_key,
                 device=self.device,
                 door=self.door,

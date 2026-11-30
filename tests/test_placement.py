@@ -644,7 +644,9 @@ class TestTheTwoExecutorsAreOne:
         from ndif.services.ray.sandbox import execute, model, runner
 
         assert "dtype" in inspect.signature(execute.run).parameters
-        assert "str(self.dtype)" in inspect.getsource(model.SandboxHost.run_in_runner)
+        assert "str(self.dtype)" in inspect.getsource(
+            model.SandboxModelDeployment.run_in_runner
+        )
         assert "dtype" in inspect.getsource(runner.Runner.handle)
 
 
@@ -779,7 +781,9 @@ class TestDrainingTheGroup:
     def _group(count=3):
         import socket
 
-        from ndif.services.ray.sandbox.protocol import encode, send_frame
+        import pickle
+
+        from ndif.services.ray.sandbox.wire import send_frame
         from ndif.services.ray.tp.host import Shard, ShardGroup
 
         group = ShardGroup(model_key="m", gpu_ids=list(range(count + 1)), dtype="bfloat16")
@@ -792,7 +796,7 @@ class TestDrainingTheGroup:
 
         def answer(index, value, after=0.0):
             def send():
-                send_frame(ends[index], encode(value))
+                send_frame(ends[index], pickle.dumps(value))
 
             if after:
                 threading.Timer(after, send).start()
@@ -1151,137 +1155,30 @@ class TestDeterminismAcrossProcesses:
         source = inspect.getsource(nns.execute_traced_block)
         assert source.index("seed_block(seed)") < source.index("tracer.execute")
 
-    def test_an_ordinary_deployment_sends_no_seed(self):
-        # Two identical requests are meant to draw differently; only a group
-        # needs its processes to agree.
+
+class TestTheActorDrivesARunner:
+    def _body(self):
         import inspect
 
         from ndif.services.ray.sandbox.model import SandboxModelDeployment
 
-        source = inspect.getsource(SandboxModelDeployment.execute)
-        assert "self.run_in_runner(request, None)" in source
-
-    def test_the_runner_tolerates_a_host_that_sends_none(self):
-        # The payload grew a field; a host must not be required to send it.
-        from ndif.services.ray.sandbox.messages import Payload
-
-        payload = Payload(b"blob", False, "float32")
-        assert payload.seed is None and payload.env is None
-
-
-class TestTheSandboxedTensorParallelActor:
-    """One actor serving trusted and untrusted requests on a sharded model.
-
-    The fork is per request, exactly as the single-GPU sandbox actor's is. That is
-    what keeps the controller choosing on one axis — how the *weights* are placed
-    — while each actor decides per request where the *code* runs.
-
-    Hosting a runner is shared with the single-GPU actor now
-    (`SandboxHost`), so what these check is the part that is genuinely this
-    class's: its dispatch, its two hooks, and an `interrupt` whose order is
-    reversed.
-    """
-
-    def _source(self, name):
-        import inspect
-
-        from ndif.services.ray.tp.model import SandboxedTPModelDeployment
-
-        return inspect.getsource(getattr(SandboxedTPModelDeployment, name))
-
-    def test_it_is_a_tensor_parallel_actor_that_hosts_runners(self):
-        from ndif.services.ray.sandbox.model import SandboxHost
-        from ndif.services.ray.tp.model import (
-            SandboxedTPModelDeployment,
-            TPModelDeployment,
-        )
-
-        assert issubclass(SandboxedTPModelDeployment, TPModelDeployment)
-        assert issubclass(SandboxedTPModelDeployment, SandboxHost)
-
-    def test_a_group_still_cannot_be_cached(self):
-        # Inherited, and it must be: the ranks' devices are fixed when their
-        # processes start whether or not the block is sandboxed.
-        from ndif.services.ray.tp.model import SandboxedTPModelDeployment
-
-        assert SandboxedTPModelDeployment.CACHEABLE is False
-
-    def test_a_trusted_request_takes_the_in_process_path(self):
-        # No runner, no barrier: every rank builds and runs the block, which is
-        # what makes the gather decisions agree with nothing sent.
-        source = self._source("_dispatch")
-
-        assert "if request.trusted:" in source
-        assert "super()._dispatch(request, seed)" in source
-
-    def test_an_untrusted_request_goes_to_the_shared_runner(self):
-        assert "self.run_in_runner(request, seed)" in self._source("_dispatch")
-
-    def test_its_pool_is_sized_in_groups(self):
-        # One runner serves the whole group, so a pool entry holds `tp_size`
-        # connections rather than being one process per rank.
-        assert "peers=self.tp_size" in self._source("__init__")
-
-    def test_the_shards_are_told_where_the_runner_is(self):
-        assert "self.group.sandbox(sandbox.path" in self._source("before_payload")
-
-    def test_the_group_is_released_only_after_the_block_is_sent(self):
-        assert "self.commit()" in self._source("after_payload")
-
-    def test_interrupt_asks_the_group_first_then_stops_the_runner(self):
-        # The flag lets ranks already in a forward unwind together at the shared
-        # checkpoint; stopping the runner covers a block stuck in plain Python,
-        # where no checkpoint will fire. The single-GPU host does the opposite,
-        # having no collective to strand.
-        source = self._source("interrupt")
-
-        assert source.index("TPModelDeployment.interrupt(self)") < source.index("stop()")
-
-
-class TestTheRunnerIsDrivenTheSameWayByBoth:
-    """The order both hosts depend on, now stated once.
-
-    These used to be asserted against two copies of the same body. The copies
-    drifted exactly once, and it cost a correctness bug.
-    """
-
-    def _body(self):
-        import inspect
-
-        from ndif.services.ray.sandbox.model import SandboxHost
-
-        return inspect.getsource(SandboxHost.run_in_runner)
-
-    def test_the_host_connects_before_its_hook_runs(self):
-        # Load-bearing for the group: the runner takes its *first* connection as
-        # the one that sends the payload, so rank 0 must be connected before any
-        # shard is told where to find it.
-        body = self._body()
-
-        assert body.index("sandbox.connection()") < body.index("self.before_payload(")
-
-    def test_the_block_is_sent_between_the_two_hooks(self):
-        body = self._body()
-
-        assert body.index("self.before_payload(") < body.index("connection.send(")
-        assert body.index("connection.send(") < body.index("self.after_payload()")
-
-    def test_nothing_runs_until_after_the_second_hook(self):
-        # `after_payload` is where a group releases its shards; the model must not
-        # have started before it.
-        body = self._body()
-
-        assert body.index("self.after_payload()") < body.index("driver.pump")
+        return inspect.getsource(SandboxModelDeployment.run_in_runner)
 
     def test_a_request_in_flight_is_cancellable(self):
         # `kill` is gated on execution_ident; without it a cancel or preempt is
         # silently dropped and the block runs to completion.
         assert "self.execution_ident = threading.current_thread().ident" in self._body()
 
-    def test_the_connection_is_closed_however_it_ends(self):
+    def test_the_link_is_closed_however_it_ends(self):
+        # Closing it is also what lets go of the tensors the runner was holding.
         body = self._body()
 
-        assert "finally:" in body and "connection.close()" in body
+        assert "finally:" in body and "link.close()" in body
+
+    def test_a_model_on_the_cpu_refuses(self):
+        body = self._body()
+
+        assert body.index("UntrustedOnCPUError()") < body.index("self.pool.acquire()")
 
 
 class TestEveryRankIsSeeded:
@@ -1293,9 +1190,6 @@ class TestEveryRankIsSeeded:
     checkpoints ship ``do_sample: true``, so it reaches requests that never asked
     to sample.
 
-    The untrusted path shipped without rank 0 seeding itself. It was invisible
-    because the *shards* seed on both paths and rank 0 seeds on the trusted one,
-    so every individual file looked right; only the pairing was wrong.
     """
 
     def test_the_trusted_path_seeds_this_rank(self):
@@ -1305,166 +1199,30 @@ class TestEveryRankIsSeeded:
 
         assert "seed_ranks(seed)" in inspect.getsource(TPModelDeployment._dispatch)
 
-    def test_the_untrusted_path_seeds_this_rank_too(self):
-        # The block runs in the runner, but the model still runs here.
-        import inspect
-
-        from ndif.services.ray.tp.model import SandboxedTPModelDeployment
-
-        assert "seed_ranks(seed)" in inspect.getsource(
-            SandboxedTPModelDeployment.before_payload
-        )
-
-    def test_it_is_seeded_before_anyone_is_released(self):
-        # `before_payload` runs before the block is sent and before
-        # `after_payload` commits the group — so seeding lands ahead of any rank
-        # entering a forward, by the shared body's construction.
-        import inspect
-
-        from ndif.services.ray.sandbox.model import SandboxHost
-
-        body = inspect.getsource(SandboxHost.run_in_runner)
-        assert body.index("self.before_payload(") < body.index("self.after_payload()")
-
-    def test_the_runner_gets_the_same_number(self):
-        # Three consumers of one seed: this rank and the shards (in
-        # `before_payload`), and the block itself, shipped in the payload tuple.
-        import inspect
-
-        from ndif.services.ray.sandbox.model import SandboxHost
-        from ndif.services.ray.tp.model import SandboxedTPModelDeployment
-
-        hook = inspect.getsource(SandboxedTPModelDeployment.before_payload)
-        assert "self.group.sandbox(sandbox.path, request.env, seed)" in hook
-        assert "seed_ranks(seed)" in hook
-        assert "str(self.dtype), seed" in inspect.getsource(SandboxHost.run_in_runner)
-
-    def test_both_shard_paths_seed(self):
-        # The other half of the pairing, so a future edit to shard.py that drops
-        # one is caught here rather than by a hung group.
+    def test_a_shard_seeds(self):
         import inspect
 
         from ndif.services.ray.tp import shard
 
-        source = inspect.getsource(shard)
-        assert source.count("seed_ranks(seed)") >= 2, (
-            "a shard must seed on the trusted and the sandboxed path alike"
-        )
+        assert "seed_ranks(seed)" in inspect.getsource(shard)
 
 
-class TestValuesFromTheRunnerLandOnThisHost:
-    """A tensor's device is absolute, and one runner serves a whole group.
-
-    `Fanout` sends identical bytes to every rank, so a value that round-trips
-    through the runner reaches rank 1 still labelled with rank 0's card. The shard
-    mixes it into its own forward and torch raises "expected all tensors to be on
-    the same device, but found cuda:1 and cuda:0" -- which is exactly what the
-    untrusted tensor-parallel path did. Invisible on one GPU, where the only host
-    *is* cuda:0.
-
-    The policy lives in the deserializer (`torch.load`'s ``map_location``) rather
-    than in a walk over each message afterwards: relocating after the fact rebuilds
-    the tensor on the sender's card first, which under tensor parallelism is
-    another rank's memory budget.
-    """
-
-    def test_the_host_reads_the_runner_in_exactly_one_place(self):
-        # The premise the seam rests on: setting `map_location` on the connection
-        # covers everything only while that connection is the sole reader. The
-        # host reads through its link, and the link reads the channel once.
-        import inspect
-
-        from ndif.services.ray.sandbox import controls, driver, link
-
-        for module in (driver, controls):
-            assert ".recv(" not in inspect.getsource(module), (
-                "a second read from the runner would bypass the device policy"
-            )
-        assert inspect.getsource(link).count("self.channel.recv()") == 1
-
-    def test_the_host_declares_where_tensors_land(self):
-        import inspect
-
-        from ndif.services.ray.sandbox.driver import SandboxDriver
-
-        source = inspect.getsource(SandboxDriver.pump)
-        assert "connection.map_location = landing(self.model)" in source
-
-    def test_a_tensor_from_another_card_lands_on_this_host(self):
-        # The tensor-parallel case: a rank holds one card, and a value labelled
-        # with rank 0's card is rebuilt on its own. CPU-only, so the host is the
-        # CPU here.
-        import types
-
-        import torch
-
-        from ndif.services.ray.sandbox.driver import landing
-
-        host = types.SimpleNamespace(devices={torch.device("cpu")}, device=torch.device("cpu"))
-        storage = landing(host)(torch.ones(4).untyped_storage(), "cuda:1")
-
-        assert storage.device.type == "cpu"
-
-    def test_a_tensor_from_one_of_the_models_cards_stays_there(self):
-        # The device-map case: a KV cache layer from cuda:1 goes back to cuda:1,
-        # because accelerate never moves past_key_values. None is torch's "rebuild
-        # it where it was saved from", so this needs no GPU.
-        import types
-
-        import torch
-
-        from ndif.services.ray.sandbox.driver import landing
-
-        cards = {torch.device("cuda", 0), torch.device("cuda", 1)}
-        host = types.SimpleNamespace(devices=cards, device=torch.device("cuda", 0))
-
-        assert landing(host)(torch.ones(4).untyped_storage(), "cuda:1") is None
-
-    def test_it_is_set_before_anything_is_read(self):
-        import inspect
-
-        from ndif.services.ray.sandbox.driver import SandboxDriver
-
-        source = inspect.getsource(SandboxDriver.pump)
-        assert source.index("map_location") < source.index("link.receive(")
-
-    def test_the_deserializer_honours_it(self):
-        import inspect
-
-        from ndif.services.ray.sandbox.protocol import decode
-
-        source = inspect.getsource(decode)
-        assert "map_location=map_location" in source
-
-    def test_a_message_lands_where_the_receiver_asked(self):
-        # The behaviour itself, not its wiring. CPU-only, so it runs anywhere:
-        # "somewhere else" is expressed as an explicit map_location.
-        import torch
-
-        from ndif.services.ray.sandbox.messages import Resume
-        from ndif.services.ray.sandbox.protocol import decode, encode
-
-        blob = encode(Resume(0, (torch.ones(4),), None))
-
-        assert decode(blob).args[0].device.type == "cpu"
-        assert decode(blob, map_location="cpu").args[0].device.type == "cpu"
-
-    def test_the_runner_leaves_tensors_where_they_are(self):
-        # None is the runner's setting: the block is meant to compute on GPU, and
-        # pulling activations to the CPU would move the user's arithmetic there and
-        # stop matching the in-process path.
-        from ndif.services.ray.sandbox.protocol import Channel
-
-        assert Channel(None).map_location is None
-
+class TestTensorsTheHostMakesGoToTheModel:
     def test_the_assembly_relocation_is_kept(self):
-        # Not redundant with map_location: the batcher and tokenizer run on the
-        # host, so those tensors are made here and never crossed the wire.
+        # The batcher and tokenizer run on the host, so those tensors are made
+        # here and never crossed the socket.
         import inspect
 
         from ndif.services.ray.sandbox.driver import SandboxDriver
 
         assert "self._to_device(" in inspect.getsource(SandboxDriver._assemble)
+
+    def test_a_cpu_tensor_from_the_runner_goes_to_the_model(self):
+        import inspect
+
+        from ndif.services.ray.sandbox.driver import SandboxDriver
+
+        assert "link.home = self.model.device" in inspect.getsource(SandboxDriver.pump)
 
 
 class TestAShardFailureIsNotReportedAsABrokenPipe:

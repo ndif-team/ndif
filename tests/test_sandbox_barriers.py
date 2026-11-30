@@ -21,7 +21,7 @@ park as the base does and the runner raises the same ValueError the trusted
 path does, instead of the loop warning.
 
 Same harness as ``test_sandbox_iter_pins`` (#303), whose helpers this imports:
-no server and no Ray — a real gpt2 on CPU, a runner spawned over a Unix socket,
+no server and no Ray — a real gpt2 on a GPU, a runner spawned over a Unix socket,
 a ``SandboxDriver`` pumping it, and the trusted run as ground truth. Every
 value-shaped test compares against the local run, because the failure mode here
 was a *silently missing* save: "no exception" passed before the fix.
@@ -63,7 +63,7 @@ class TestCrossInvokeBarrier:
             with tracer.invoke(PROMPT2):
                 barrier()
                 b = model.output.logits[0, -1].argmax().save()
-        local = {"a": a.clone(), "b": b.clone()}
+        local = {"a": a.cpu(), "b": b.cpu()}
 
         capture = Capture()
         with model.trace(backend=capture) as tracer:
@@ -100,7 +100,7 @@ class TestCrossInvokeBarrier:
             with tracer.invoke("_ _ _ _ _ _ _ _ _"):
                 barrier()
                 model.transformer.wte.output = embeddings
-        local = tokens.clone()
+        local = tokens.cpu()
 
         capture = Capture()
         with model.generate(backend=capture, **kwargs) as tracer:
@@ -132,7 +132,7 @@ class TestCrossInvokeBarrier:
             with tracer.invoke(PROMPT2):
                 barrier()
                 b = model.output.logits[0, -1].argmax().save()
-        local = {"a": a.clone(), "b": b.clone()}
+        local = {"a": a.cpu(), "b": b.cpu()}
 
         capture = Capture()
         with model.trace(backend=capture) as tracer:
@@ -165,7 +165,7 @@ class TestCrossInvokeBarrier:
                 barrier()
                 barrier()
                 b = model.output.logits[0, -1].argmax().save()
-        local = {"a": a.clone(), "b": b.clone()}
+        local = {"a": a.cpu(), "b": b.cpu()}
 
         capture = Capture()
         with model.trace(backend=capture) as tracer:

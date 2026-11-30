@@ -28,7 +28,7 @@ from ndif.services.ray.deployments.modeling.util import (
     request_meta,
     run_on_own_thread,
 )
-from ndif.services.ray.sandbox.protocol import recvn
+from ndif.services.ray.sandbox.wire import recvn
 
 
 def message_error(message: str) -> BaseException:

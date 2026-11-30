@@ -1,4 +1,4 @@
-"""One end of the host-runner conversation, driven by a scripted peer.
+"""One end of the host-runner socket, driven by a scripted peer.
 
 `Link` receives by type: the caller names what it is waiting for, messages that
 can arrive at any point are handed to their handlers on the way, and anything
@@ -6,8 +6,11 @@ else is an error where it arrives. Before it, a message of the wrong kind was
 read as whatever the receiver expected, and failed later in an unrelated place
 (#362).
 
-No GPUs, no model, no runner: a socket pair and a thread that plays the peer,
-like ``test_fanout.py``.
+It also finds the tensors in a message. The ones here are on the CPU, which
+cross by value; the ones that share GPU memory need two processes and a GPU,
+and are in ``test_sandbox_shared_memory.py``.
+
+No GPUs, no model, no runner: a socket pair and a thread that plays the peer.
 """
 
 from __future__ import annotations
@@ -17,29 +20,39 @@ import threading
 
 import pytest
 
-from ndif.services.ray.sandbox.link import Link, ProtocolError
-from ndif.services.ray.sandbox.messages import Interleave, Park, Print, Reply, Resume, Source
-from ndif.services.ray.sandbox.protocol import Channel, Fanout
+torch = pytest.importorskip("torch")
+
+from ndif.services.ray.sandbox.messages import (
+    Call,
+    Interleave,
+    Park,
+    Print,
+    Reply,
+    Resume,
+    Source,
+)
+from ndif.services.ray.sandbox.wire import Link, ProtocolError
 
 
-def peer(sock, script):
-    """Answer each message received on ``sock`` with the next list in ``script``."""
-
-    def play():
-        channel = Channel(sock)
-        for answers in script:
-            channel.recv()
-            for answer in answers:
-                channel.send(answer)
-
-    thread = threading.Thread(target=play, daemon=True)
-    thread.start()
-    return thread
+def pair(always=None):
+    """Two connected links: the host's (ids from 0) and the runner's (from 1)."""
+    ours, theirs = socket.socketpair()
+    return Link(ours, 0, always), Link(theirs, 1)
 
 
 def linked(script, always=None):
-    ours, theirs = socket.socketpair()
-    return Link(Channel(ours), always), peer(theirs, script)
+    """A link whose peer answers each message with the next list in ``script``."""
+    link, other = pair(always)
+
+    def play():
+        for answers in script:
+            other.receive(object)
+            for answer in answers:
+                other.send(answer)
+
+    thread = threading.Thread(target=play, daemon=True)
+    thread.start()
+    return link, thread
 
 
 def test_a_request_returns_the_reply_it_named():
@@ -84,36 +97,59 @@ def test_a_control_request_is_told_from_a_park_by_its_type():
     thread.join(timeout=5)
 
 
-def test_it_sits_on_a_fanout_as_on_a_channel():
-    # The runner's end under tensor parallelism: one link over several hosts.
-    ours, theirs = [], []
-    for _ in range(2):
-        a, b = socket.socketpair()
-        ours.append(Channel(a))
-        theirs.append(Channel(b))
-    link = Link(Fanout(ours))
-    for host in theirs:
-        host.send(Resume(0, (), None))
-
-    assert isinstance(link.receive(Resume), Resume)
-    link.send(Park(0, None))
-    assert [host.recv() for host in theirs] == [Park(0, None)] * 2
-
-
 def test_frames_sent_from_two_threads_arrive_whole():
     # A frame is a header and a body, sent one after the other, and a thread a
     # block started can print while the block itself parks.
-    ours, theirs = socket.socketpair()
-    sender, receiver = Channel(ours), Channel(theirs)
+    sender, receiver = pair()
     texts, count = ("a" * 64, "b" * 64), 2000
 
     def send(text):
         for _ in range(count):
-            sender.send(text)
+            sender.send(Print(text))
 
     threads = [threading.Thread(target=send, args=(text,), daemon=True) for text in texts]
     for thread in threads:
         thread.start()
-    received = [receiver.recv(timeout=10) for _ in range(2 * count)]
+    received = [receiver.receive(Print).text for _ in range(2 * count)]
 
     assert [received.count(text) for text in texts] == [count, count]
+
+
+class Box:
+    def __init__(self, tensor):
+        self.inner = {"deep": [tensor]}
+
+
+def test_a_tensor_is_found_at_any_depth_and_stays_one_object():
+    sender, receiver = pair()
+    twice, boxed = torch.arange(6.0).reshape(2, 3), torch.ones(4, dtype=torch.int64)
+
+    sender.send(Call("model.lm_head", False, (twice, [Box(boxed)]), {"again": twice}))
+    call = receiver.receive(Call)
+
+    assert torch.equal(call.args[0], twice)
+    assert torch.equal(call.args[1][0].inner["deep"][0], boxed)
+    # One tensor in the message is one tensor on arrival.
+    assert call.kwargs["again"] is call.args[0]
+
+
+def test_a_tensor_on_the_cpu_crosses_by_value():
+    sender, receiver = pair()
+    tensor = torch.zeros(3)
+
+    sender.send(Resume(0, (tensor,), None))
+    copy = receiver.receive(Resume).args[0]
+    copy += 1
+
+    assert torch.equal(tensor, torch.zeros(3))
+    # Nothing to keep for the other end, and nothing for it to let go of.
+    assert not sender.mine and not receiver.theirs
+
+
+def test_a_parameter_arrives_as_a_plain_tensor():
+    sender, receiver = pair()
+
+    sender.send(Resume(0, (torch.nn.Parameter(torch.ones(2)),), None))
+    arrived = receiver.receive(Resume).args[0]
+
+    assert type(arrived) is torch.Tensor and not arrived.requires_grad
