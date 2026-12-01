@@ -157,11 +157,11 @@ class Processor:
     async def start(self) -> None:
         """Bring the pool up: discover or deploy, wait ready, spawn workers.
 
-        Queries the controller: if it already lists replicas, adopt the ones the
-        pool does not hold yet; otherwise deploy a fresh one. Each is registered,
-        waited on, and given a worker. On any failure the phase-specific
-        ``error_message`` is logged with a traceback and passed to ``purge`` —
-        which errors the queued users and clears the pool so nothing hangs.
+        Queries the controller: if it already lists replicas, adopt the new ones;
+        otherwise deploy a fresh one. Each is registered, waited on, and given a
+        worker. On any failure the phase-specific ``error_message`` is logged
+        with a traceback and passed to ``purge`` — which errors the queued users
+        and clears the pool so nothing hangs.
         """
         error_message = (
             "Error starting model. Please try again later. Sorry for the inconvenience."
@@ -172,14 +172,16 @@ class Processor:
                 self.model_key
             )
 
+            registered = []
             if response.replicas:
-                # A scale-up that was underway when the pool emptied may have
-                # registered one of these while the controller answered.
-                replicas = [
-                    Replica(self.model_key, state.replica_id, self)
-                    for state in response.replicas
-                    if state.replica_id not in self.replicas
-                ]
+                for state in response.replicas:
+                    # A scale-up that was out can have registered it, and starts it.
+                    if state.replica_id in self.replicas:
+                        continue
+                    replica = Replica(self.model_key, state.replica_id, self)
+                    self.replicas[replica.replica_id] = replica
+                    registered.append(replica)
+                self.status = ProcessorStatus.DEPLOYING
             else:
                 error_message = (
                     "Error provisioning model. "
@@ -198,11 +200,10 @@ class Processor:
                         "`trusted` tag. Ask an NDIF admin to deploy it, or "
                         "to grant your key the tag."
                     )
-                replicas = [await Replica.provision(self.model_key, self)]
-
-            for replica in replicas:
+                replica = await Replica.provision(self.model_key, self)
                 self.replicas[replica.replica_id] = replica
-            self.status = ProcessorStatus.DEPLOYING
+                registered.append(replica)
+                self.status = ProcessorStatus.DEPLOYING
 
             error_message = (
                 "Error starting model. "
@@ -210,11 +211,9 @@ class Processor:
             )
             await self.reply()
 
-            # Every replica in the pool is waited on, and the ones registered
-            # here are started: ``Replica.deploy`` starts the scale-up's own.
             for replica in list(self.replicas.values()):
                 await replica.wait()
-                if replica in replicas:
+                if replica in registered:
                     replica.start()
                 self.status = ProcessorStatus.READY
             await self.reply()

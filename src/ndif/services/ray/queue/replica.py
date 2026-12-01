@@ -138,14 +138,10 @@ class Replica:
         Registers with the Processor *before* the worker starts so it counts
         against the pool (autoscaling / dedupe) while coming up; on a setup
         failure it de-registers before propagating.
-
-        The controller brings a parked replica back under the id it had, so the
-        pool may hold this one already: its worker has not noticed the eviction
-        yet, or a ``start`` adopted it while this call was out. That replica is
-        returned as it is. A second worker on it would run two requests on one
-        actor at once.
         """
         replica = await cls.provision(model_key, processor)
+        # A parked replica comes back under the id it had, so the pool may
+        # already hold it. One worker per replica.
         if replica.replica_id in processor.replicas:
             return processor.replicas[replica.replica_id]
         processor.replicas[replica.replica_id] = replica
@@ -190,8 +186,7 @@ class Replica:
         in-flight request back to the front of the queue), so the loop condition
         flips and the worker falls out. However it exits, the ``finally`` drops
         this replica from the pool and asks the Processor to re-provision if
-        requests are still waiting. It drops its own entry only: by then the id
-        can belong to a Replica registered after this one was evicted.
+        requests are still waiting.
         """
         try:
             while not self.dropped:
