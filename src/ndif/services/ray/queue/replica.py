@@ -178,9 +178,6 @@ class Replica:
     async def worker(self) -> None:
         """Pull requests and dispatch them until dropped.
 
-        Each time it takes a request, the requests still queued are told their
-        new position.
-
         On an eviction ``dispatch`` sets ``self.task = None`` (having handed the
         in-flight request back to the front of the queue), so the loop condition
         flips and the worker falls out. However it exits, the ``finally`` drops
@@ -190,9 +187,7 @@ class Replica:
         try:
             while not self.dropped:
                 request = await self.queue.get()
-                # Everyone still queued has moved up a place. Without this a
-                # user reads the position they joined at until their own
-                # request is dispatched.
+                # Everyone still queued has moved up a place.
                 await self.processor.reply()
                 await self.dispatch(request)
         finally:

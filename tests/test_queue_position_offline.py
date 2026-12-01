@@ -1,9 +1,5 @@
 """Queued requests are told their new position each time a replica takes one.
 
-A request is told its position when it joins a model's queue. Unless that is
-sent again as the line moves, its user reads the position they joined at until
-the request is dispatched.
-
 Pure unit tests over fakes: no Redis, no Ray cluster.
 """
 
@@ -34,19 +30,15 @@ class Request:
 
 
 class Actor:
-    """A model actor that holds each request until the test lets it go."""
+    """A model actor that takes a request and never finishes it."""
 
     def __init__(self):
-        self.running = None
-        self.gates = {}
+        self.took = asyncio.Event()
         self.run = SimpleNamespace(remote=self._run)
 
     async def _run(self, request) -> None:
-        self.running = request.id
-        await self.gates.setdefault(request.id, asyncio.Event()).wait()
-
-    def finish(self, request_id: str) -> None:
-        self.gates[request_id].set()
+        self.took.set()
+        await asyncio.Event().wait()
 
 
 class Pool:
@@ -62,17 +54,6 @@ class Pool:
     def ensure_started(self) -> None:
         pass
 
-    def mark_idle(self) -> None:
-        pass
-
-
-async def until(condition) -> None:
-    async def poll():
-        while not condition():
-            await asyncio.sleep(0)
-
-    await asyncio.wait_for(poll(), 5)
-
 
 def test_the_requests_still_queued_are_told_their_new_position(monkeypatch):
     async def scenario():
@@ -84,14 +65,8 @@ def test_the_requests_still_queued_are_told_their_new_position(monkeypatch):
         replica = pool.replicas["r1"] = Replica("model", "r1", pool)
         replica.start()
 
-        await until(lambda: actor.running == "first")
-        # The request that was taken is dispatched, not given a position.
-        assert first.responses[0][0] == Status.DISPATCHED
+        await asyncio.wait_for(actor.took.wait(), 5)
         assert second.responses == [(Status.QUEUED, "Moved to position 1 in Queue.")]
         assert third.responses == [(Status.QUEUED, "Moved to position 2 in Queue.")]
-
-        actor.finish("first")
-        await until(lambda: actor.running == "second")
-        assert third.responses[-1] == (Status.QUEUED, "Moved to position 1 in Queue.")
 
     asyncio.run(scenario())

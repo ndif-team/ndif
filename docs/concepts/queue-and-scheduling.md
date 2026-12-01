@@ -93,8 +93,8 @@ Each `Replica` runs a worker task that pulls from the *shared* per-model queue,
 so replicas of the same model compete for the same line — the first free replica
 takes the next request in service order. Each time one is taken, the requests
 still queued are sent `QUEUED` again with their new position
-(`src/ndif/services/ray/queue/replica.py` `Replica.worker`). Nothing partitions requests across
-replicas in advance.
+(`src/ndif/services/ray/queue/replica.py` `Replica.worker`). Nothing partitions
+requests across replicas in advance.
 
 > **Gotcha:** `Processor.start` refuses to provision a key carrying
 > `trust_remote_code` unless a queued request's API key has the
