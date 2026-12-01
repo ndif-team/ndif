@@ -71,10 +71,15 @@ KILL_REASON_PREEMPTED = "preempted"
 
 # CUDA errors that leave the process's CUDA context permanently broken — every
 # subsequent CUDA op raises — so the only recovery is restarting the process.
+# The last two are a GPU memory fault (Xid 48 in the kernel log): the driver
+# ends the CUDA context of the processes on that card. "unrecognized error code"
+# is what every later request on them raised.
 _UNRECOVERABLE_CUDA_ERRORS = (
     "device-side assert triggered",
     "an illegal memory access was encountered",
     "unspecified launch failure",
+    "uncorrectable ECC error encountered",
+    "unrecognized error code",
 )
 
 
