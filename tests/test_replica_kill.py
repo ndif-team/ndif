@@ -75,6 +75,9 @@ class Pool:
     def mark_idle(self) -> None:
         pass
 
+    async def reply(self) -> None:
+        pass
+
 
 async def until(condition) -> None:
     async def poll():

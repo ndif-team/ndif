@@ -187,6 +187,8 @@ class Replica:
         try:
             while not self.dropped:
                 request = await self.queue.get()
+                # Everyone still queued has moved up a place.
+                await self.processor.reply()
                 await self.dispatch(request)
         finally:
             self.processor.replicas.pop(self.replica_id, None)
