@@ -1,8 +1,9 @@
 """What a host and a runner say to each other: one class per message.
 
 Both ends import this module, so the classes are the catalog. A message crosses
-the socket whole, as one object (``protocol.encode``), and the receiver tells
-messages apart by type (``link.Link``).
+the socket whole, as one object, and the receiver tells messages apart by type
+(``wire.Link``). No message has a field that describes a tensor: the link finds
+the tensors in a message itself.
 
 A request is three conversations, one inside the next:
 
@@ -15,6 +16,10 @@ A request is three conversations, one inside the next:
 A worker that needs something only the host can do parks on a `Control` request
 in place of a location. The host answers it with a `Reply` and the exchange goes
 on. `Print` and `CacheHit` answer nothing and can arrive at any point.
+
+A backward pass is a `Backward` request. While the host runs its half it sends
+a `GradRequest` for each tensor of the runner's it reaches, and the runner
+answers each with a `GradReply` (``autograd.py``).
 
 Imports nothing from nnsight or torch, so a test can script either end.
 """
@@ -33,15 +38,13 @@ class Payload:
     """The request. The first message; starts the block.
 
     ``dtype`` is the model's, sent because the runner has no loaded model to ask.
-    ``seed`` is ``None`` unless several processes must draw the same numbers, as
-    tensor-parallel ranks do. ``env`` is the request's environment, applied to
-    the runner's meta model so its tree matches the host's.
+    ``env`` is the request's environment, applied to the runner's meta model so
+    its tree matches the host's.
     """
 
     blob: bytes
     compress: bool
     dtype: str
-    seed: Optional[int] = None
     env: Optional[dict] = None
 
 
@@ -66,9 +69,12 @@ class Reply:
     Unlike `Resume` it carries no pin. Neither kind of park sent one, and the
     worker may have moved its own since its last model park (a ``tracer.iter``
     step), so the runner leaves the worker's pin as it is (#296).
+
+    It also answers a `Backward` sent outside a trace, where there is no worker
+    and ``worker`` is None.
     """
 
-    worker: int
+    worker: Optional[int]
     args: tuple = ()
 
 
@@ -109,6 +115,15 @@ class Done:
     result: Any
 
 
+@dataclass
+class GradRequest:
+    """The host's backward reached the tensor the runner sent under ``ident``,
+    and ``grad`` is the gradient that arrived there. Answered by `GradReply`."""
+
+    ident: int
+    grad: Any
+
+
 # ------------------------------------------------------------------ runner -> host
 
 
@@ -136,21 +151,24 @@ class Park:
     `Control` request, or ``None`` when the worker has finished. A ``Pending``
     carries the worker's pin in its ``iteration`` field: the host owns the
     count of visits and resolves the occurrence.
-
-    ``edited`` is set only in answer to a `Resume` that served a read, and only
-    when the block edited the value in place: it is the worker's copy of the
-    value, which the host writes into the one it served. ``None`` means there is
-    nothing to write.
     """
 
     worker: int
     pending: Any
-    edited: Any = None
 
 
 @dataclass
 class Stop:
     """A worker called ``tracer.stop()``: unwind the model. Sent in place of a `Park`."""
+
+
+@dataclass
+class GradReply:
+    """The runner took a `GradRequest`'s gradient back through its own graph.
+    ``grads`` maps the id of each tensor the gradient reached to what arrived
+    there."""
+
+    grads: dict
 
 
 @dataclass
@@ -224,11 +242,20 @@ class Observe(Control):
 
 
 @dataclass
-class SourceRefused:
-    """Served in place of a description when a function cannot be drilled into.
+class Backward(Control):
+    """Run the host's half of a backward pass the block started.
 
-    The runner raises ``SourceNotAvailable(message)`` from the user's own frame,
-    as the trusted path does (#312).
+    ``grads`` maps the id of each tensor the runner's half reached to the
+    gradient that arrived there. For ``with loss.backward():``, ``worker`` is
+    the id of the worker that runs the block and ``first`` is its first park;
+    for a plain ``backward()`` both are None. The reply is the gradients the
+    host's leaves collected, by id.
+
+    Sent as a park from inside a trace, and as a message of its own between
+    traces, where the host answers with a `Reply`.
     """
 
-    message: str
+    grads: dict
+    retain_graph: Optional[bool] = None
+    worker: Optional[int] = None
+    first: Any = None

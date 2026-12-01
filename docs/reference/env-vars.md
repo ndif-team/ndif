@@ -51,6 +51,7 @@ controller's Redis, object-store, Loki and Influx settings into the actor's Ray
 | `NDIF_API_URL` | `http://localhost:8001` | `src/ndif/cli/config.py` `DEFAULTS` (the CLI's `env`, `info`, `doctor`); `src/ndif/services/dashboard/jobs/report.py` `parse_args` | Where *clients of the API* find it: the CLI's checks, and the dashboard's daily report cron, which reads `GET /status` there to count hot models (`hot_models`). Does not affect what the API binds. |
 | `NDIF_MIN_NNSIGHT_VERSION` | unset | `src/ndif/services/api/versioning.py` `MIN_NNSIGHT_VERSION` | Minimum client nnsight version. Unset or empty disables the check; set, an older client gets a 400 at submit. |
 | `NDIF_MIN_PYTHON_VERSION` | unset | `src/ndif/services/api/versioning.py` `MIN_PYTHON_VERSION` | Same, for the client's Python version. |
+| `NDIF_RUNTIME_LIMIT` | unset | `src/ndif/common/runtime_limit.py` `set_default`, from `src/ndif/services/api/gunicorn_conf.py` `on_starting` | The [runtime limit](../concepts/auth-and-limits.md#runtime-limit), as `X/Y`: each user gets X minutes of model runtime every Y minutes. The API writes it to the Redis key `runtime_limit` each time it starts, replacing what was there. Unset, the API leaves the key alone. |
 | `NDIF_API_KEY` | unset | `src/ndif/services/dashboard/jobs/monitor.py` `resolve_api_key` | A *client* key, used only by the dashboard's monitor cron so its synthetic traces can authenticate. Nothing in the API or CLI reads it. |
 
 ## Queue and autoscaling
@@ -124,7 +125,7 @@ Read by the controller launcher,
 | `NDIF_DEPLOYMENTS` | `""` | Model keys to deploy at controller start, separated by `\|`. Splitting the empty default yields `[""]`, not `[]`. |
 | `NDIF_MODEL_IMPORT_PATH` | `NDIF_DEFAULT_MODEL_ACTOR_CLASS`, else `ndif.services.ray.deployments.modeling.base.ModelActor` | Dotted import path of the model actor class each deployment is built from (`ControllerDeploymentArgs.model_import_path`). Resolution: `NDIF_MODEL_IMPORT_PATH` → `NDIF_DEFAULT_MODEL_ACTOR_CLASS` → the base, in-process `ModelActor`. A per-deployment `DeploymentConfig.actor_class` still wins. |
 | `NDIF_DEFAULT_MODEL_ACTOR_CLASS` | — | The legacy name, read only as the fallback above. The dev compose sets it on the `ray` service to `ndif.services.ray.sandbox.model.SandboxModelActor`, so **the compose stack sandboxes untrusted requests and a bare controller (the published image, a from-source install) does not**. |
-| `NDIF_TP_MODEL_ACTOR_CLASS` | **unset — tensor parallelism off** | The actor class a tensor-parallel replica gets. Unset disables the feature outright: no sharding degree is worked out and a per-model `max_tp` does nothing. Set `ndif.services.ray.tp.model.TPModelActor`, or `ndif.services.ray.tp.model.SandboxedTPModelActor` on a cluster that takes untrusted traffic, or a subclass of either. Opt-in because a sharded replica cannot be cached and needs transformers >= 5.15. |
+| `NDIF_TP_MODEL_ACTOR_CLASS` | **unset — tensor parallelism off** | The actor class a tensor-parallel replica gets. Unset disables the feature outright: no sharding degree is worked out and a per-model `max_tp` does nothing. Set `ndif.services.ray.tp.model.TPModelActor`, the only tensor-parallel actor, or a subclass of it. It runs every request in process, trusted or not. Opt-in because a sharded replica cannot be cached and needs transformers >= 5.15. |
 | `NDIF_CONTROLLER_IMPORT_PATH` | `ndif.services.ray.deployments.controller.controller.ControllerActor` | The controller actor class `app()` launches, so an operator can swap in a subclass. |
 | `NDIF_CONTROLLER_SYNC_INTERVAL_S` | `30` | Seconds between `Cluster.update_nodes` passes (read in `_ControllerActor.check_nodes`). |
 | `NDIF_DEFAULT_EXECUTION_TIMEOUT_SECONDS` | unset (no cap) | Per-request execution cap handed to each model actor. Unset, a request runs until it finishes. Set it on anything shared: a runaway block otherwise holds its replica indefinitely. A per-model `execution_timeout_seconds` overrides it. |
@@ -235,6 +236,7 @@ editing that heredoc.
 | `NDIF_LOKI_URL` | Console logs only. |
 | `NDIF_INFLUX_URL` / `NDIF_INFLUX_ENABLED=false` | No metrics; a bad token means writes are rejected and dropped. The service keeps running. |
 | `NDIF_MIN_NNSIGHT_VERSION` / `NDIF_MIN_PYTHON_VERSION` | No client version gating. |
+| `NDIF_RUNTIME_LIMIT` | The API does not touch the Redis key `runtime_limit`; with no key there is no runtime limit. |
 | `NDIF_RAY_HEAD_ADDRESS` | This node starts a Ray head rather than joining one. |
 | `NDIF_TP_MODEL_ACTOR_CLASS` | No tensor parallelism. |
 | `NDIF_OBJECT_STORE_PUBLIC_URL` | Presigned URLs carry the internal endpoint — clients outside the network can't download large results. |
@@ -306,7 +308,8 @@ NDIF_API_KEY=<a real client key>          # the monitor cron's traces need one
 |---|---|---|
 | `RAY_ADDRESS` | `src/ndif/services/ray/start.sh` | Ray's own variable; the head path `unset`s it so `ray start --head` creates a cluster instead of attaching to one. |
 | `GRPC_ENABLE_FORK_SUPPORT` | `src/ndif/services/ray/start.sh` | Defaulted to `0` before `ray start` so the Ray client proxier's per-client fork doesn't die intermittently. An explicit value wins. |
-| `RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES`, `PYTORCH_CUDA_ALLOC_CONF` | set by `Deployment.create` | `1`: Ray doesn't mask GPUs from a model actor, which targets its GPUs through `max_memory` instead. `expandable_segments:True`: less CUDA fragmentation. |
+| `RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES` | set by `Deployment.create` | `1`: Ray doesn't mask GPUs from a model actor, which targets its GPUs through `max_memory` instead. |
+| `PYTORCH_CUDA_ALLOC_CONF` | set per rank by `src/ndif/services/ray/tp/common.py` `rank_env` | `expandable_segments:True` on every rank of a tensor-parallel replica. `Deployment.create` does not set it: any other model actor runs with torch's default allocator, because memory from expandable segments cannot be shared with a sandbox runner ([the cost](../runbooks/model-oom-on-deploy.md#what-the-ledger-does-not-know)). |
 | `RANK`, `LOCAL_RANK`, `WORLD_SIZE`, `MASTER_ADDR`, `MASTER_PORT` | set per rank by `src/ndif/services/ray/tp/common.py` `rank_env` | A tensor-parallel group's rendezvous: `127.0.0.1` and an OS-chosen free port (`ShardGroup.__init__`). |
 | `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` | written by `src/ndif/cli/service.py` `_rustfs_env`; set on the compose `rustfs` service | RustFS reads its root credentials from these; the CLI mirrors the object-store keys into them. |
 | `HF_TOKEN`, `HF_HOME` | compose `ray` service (`HF_TOKEN` passthrough, HF cache bind mount); the dashboard cron block | Hugging Face auth and cache, read by `transformers` / `huggingface_hub`. The image declares `/root/.cache/huggingface` a `VOLUME`, and compose bind-mounts the host cache there, so weights persist. |

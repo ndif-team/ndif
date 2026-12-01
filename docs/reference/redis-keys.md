@@ -3,7 +3,7 @@ title: Redis Keys Reference
 one_liner: Every Redis key, channel and stream NDIF uses — type, writer, reader, TTL and the env var that controls it.
 tags: [reference, redis, api, queue, cli]
 related: [docs/developing/redis-layer.md, docs/developing/providers.md, docs/developing/queue-internals.md, docs/reference/env-vars.md, docs/concepts/status-and-results.md, docs/runbooks/debug-a-stuck-request.md]
-sources: [src/ndif/common/redis/status.py, src/ndif/common/redis/env.py, src/ndif/common/redis/__init__.py, src/ndif/services/ray/queue/config.py, src/ndif/services/api/app.py, src/ndif/services/ray/queue/dispatcher.py, src/ndif/common/schema/request.py, src/ndif/services/ray/sandbox/driver.py]
+sources: [src/ndif/common/redis/status.py, src/ndif/common/redis/env.py, src/ndif/common/redis/__init__.py, src/ndif/services/ray/queue/config.py, src/ndif/services/api/app.py, src/ndif/services/ray/queue/dispatcher.py, src/ndif/common/runtime_limit.py, src/ndif/common/schema/request.py, src/ndif/services/ray/sandbox/driver.py]
 ---
 
 # Redis Keys Reference
@@ -61,7 +61,7 @@ rows are identical with `env` in the name and `NDIF_ENV_TTL_S` (default **300s**
 
 | Channel | Type | Published by | Subscribed by | TTL | Carries |
 |---|---|---|---|---|---|
-| `{session_id}` | Pub/sub channel | `src/ndif/common/schema/request.py` `BackendRequestModel.respond` / `arespond` — called by the queue's processor and replica workers, `Dispatcher.kill`, the model actor (`BaseModelDeployment.run`), `LogStream.write` (`src/ndif/services/ray/deployments/modeling/util.py`), and in the sandboxed path the `on_log` callback `SandboxHost.run_in_runner` hands `SandboxDriver` | The API's `/subscribe` websocket (`src/ndif/services/api/app.py` `subscribe`), on the bytes client, forwarding each message | n/a | A JSON `BackendResponseModel` (text frame), or for a COMPLETED response carrying the result itself (blob at most `ObjectStoreProvider.max_socket_result_bytes`) the notice `\x00result:{request_id}`; `/subscribe` `GETDEL`s that key and sends the response's `torch.save` bytes as a binary frame |
+| `{session_id}` | Pub/sub channel | `src/ndif/common/schema/request.py` `BackendRequestModel.respond` / `arespond` — called by the queue's processor and replica workers, `Dispatcher.kill`, the model actor (`BaseModelDeployment.run`), `LogStream.write` (`src/ndif/services/ray/deployments/modeling/util.py`), and in the sandboxed path the `on_log` callback `SandboxModelDeployment.run_in_runner` hands `SandboxDriver` | The API's `/subscribe` websocket (`src/ndif/services/api/app.py` `subscribe`), on the bytes client, forwarding each message | n/a | A JSON `BackendResponseModel` (text frame), or for a COMPLETED response carrying the result itself (blob at most `ObjectStoreProvider.max_socket_result_bytes`) the notice `\x00result:{request_id}`; `/subscribe` `GETDEL`s that key and sends the response's `torch.save` bytes as a binary frame |
 
 The inline result does not cross pub/sub: it is stored under `result:{request_id}`
 and the channel carries only its notice.
@@ -79,6 +79,19 @@ therefore produces hundreds of publishes on one channel.
 A request with **no** `session_id` (non-blocking submit) has no channel: its latest
 non-LOG response goes to the object store as JSON instead (see below), so its prints
 are not retrievable.
+
+## Runtime limit
+
+| Key | Type | Written by | Read by | TTL | Holds |
+|---|---|---|---|---|---|
+| `runtime_limit` | String | the API as it starts, from `NDIF_RUNTIME_LIMIT` (`src/ndif/common/runtime_limit.py` `set_default`); an operator — `redis-cli set runtime_limit 30/60` | `limit`, on every check, in the API and the dispatcher | none | The limit as `X/Y`. No key, or a value that is not `X/Y`, is no limit |
+| `runtime` | Sorted set | `charge` — `zadd GT` + `zincrby` in one transaction, after each run by a user who has a limit | `budget` — `zscore`, for `POST /request`, `GET /whoami` and each replica before a run | none | One member per user `email`; the score is the Unix time at which that user's runtime budget is back at zero |
+
+A user is refused while their score is in the future
+([Auth and limits](../concepts/auth-and-limits.md#runtime-limit)), so
+`zrangebyscore runtime <now> +inf` lists who is out of runtime. A user with no
+member has a full budget. Losing Redis gives every user one, and leaves no
+limit until the API starts again or the key is set by hand.
 
 ## Not in Redis
 

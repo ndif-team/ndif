@@ -21,13 +21,13 @@ The fix is to answer a control request with a ``Reply``, which carries no pin
 (``MediatorProxy.settle_control``), so the runner's pump leaves the worker's pin
 alone.
 
-No server and no Ray: a real gpt2 on CPU, a runner spawned over a Unix socket,
+No server and no Ray: a real gpt2 on a GPU, a runner spawned over a Unix socket,
 and a ``SandboxDriver`` pumping it — the same halves a request gets, minus the
-actor. The trusted path is the ground truth, so each test runs the identical
-block locally first and compares values step by step; "no exception" alone would
-have passed the silent variant before the fix. Unlike ``test_fanout.py`` this
-needs nnsight and the gpt2 weights, so it skips without them rather than running
-anywhere.
+actor. A GPU because the two processes share the model's activations as GPU
+memory; without one the file skips. The trusted path is the ground truth, so
+each test runs the identical block locally first and compares values step by
+step; "no exception" alone would have passed the silent variant before the fix.
+It needs nnsight and the gpt2 weights, and skips without them.
 """
 
 from __future__ import annotations
@@ -38,6 +38,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 nnsight = pytest.importorskip("nnsight")
+
+if not torch.cuda.is_available():
+    pytest.skip("the sandbox shares GPU memory: needs a GPU", allow_module_level=True)
 
 from ndif.services.ray.sandbox import host
 from ndif.services.ray.sandbox.driver import SandboxDriver
@@ -52,13 +55,13 @@ GENERATE = dict(max_new_tokens=3, min_new_tokens=3, do_sample=False)
 
 @pytest.fixture(scope="module")
 def model():
-    """A real, dispatched gpt2 on CPU: this process is the host, so it holds the
-    weights the driver runs. CPU keeps the test off the GPU entirely."""
+    """A real, dispatched gpt2 on a GPU: this process is the host, so it holds
+    the weights the driver runs."""
     from nnsight import TransformersModel
 
     try:
         return TransformersModel(
-            REPO, task="text-generation", device="cpu", dispatch=True
+            REPO, task="text-generation", device="cuda:0", dispatch=True
         )
     except Exception as error:  # no cached weights and no network, most likely
         pytest.skip(f"could not load {REPO}: {error}")
@@ -84,13 +87,14 @@ def run_sandboxed(model, blob: bytes):
     # the way they do in production (a bare repo id degrades to the
     # no-meta-model path, which still works but isn't what a request gets).
     sandbox = host.spawn(model_key=model.to_model_key())
+    link = sandbox.connection()
     try:
-        connection = sandbox.connection()
-        # The message run_in_runner sends: blob, compress, dtype, seed, env.
-        connection.send(Payload(blob, False, "torch.float32", None, {}))
-        data, _ = SandboxDriver(model, torch.float32).pump(connection)
+        # The message run_in_runner sends: blob, compress, dtype, env.
+        link.send(Payload(blob, False, "torch.float32", {}))
+        data, _ = SandboxDriver(model, torch.float32).pump(link)
         return torch.load(io.BytesIO(data), weights_only=False)
     finally:
+        link.close()
         sandbox.stop()
 
 
@@ -104,7 +108,7 @@ def both_ways(model, block):
     with model.generate(PROMPT, **GENERATE) as tracer:
         acts = nnsight.save([])
         block(tracer, acts, mlp)
-    local = [tensor.detach().clone() for tensor in acts]
+    local = [tensor.detach().cpu() for tensor in acts]
 
     capture = Capture()
     with model.generate(PROMPT, backend=capture, **GENERATE) as tracer:

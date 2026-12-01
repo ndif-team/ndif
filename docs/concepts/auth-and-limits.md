@@ -1,9 +1,9 @@
 ---
 title: Auth and Limits
-one_liner: API keys, the Postgres-backed check, the trusted flag end to end (auth-off default, what it decides, which actor classes honor it, what the untrusted path cannot do), the trust_remote_code tag and the API gate on deploying a model that runs its own repo code, and every bound the code actually enforces on a request.
+one_liner: API keys, the Postgres-backed check, the trusted flag end to end (auth-off default, what it decides, which actor classes honor it, what the untrusted path cannot do), the trust_remote_code tag and the API gate on deploying a model that runs its own repo code, the per-user runtime limit, and every bound the code actually enforces on a request.
 tags: [concepts, auth, api, gotchas]
 related: [docs/concepts/request-lifecycle.md, docs/concepts/sandbox-execution.md, docs/concepts/deployments-and-eviction.md, docs/runbooks/enable-auth.md, docs/operating/production.md, docs/reference/env-vars.md, docs/reference/http-api.md, docs/developing/nnsight-integration.md]
-sources: [src/ndif/services/api/auth.py, src/ndif/services/ray/queue/processor.py, src/ndif/common/types.py, src/ndif/services/api/versioning.py, src/ndif/services/api/app.py, src/ndif/common/providers/postgres.py, src/ndif/common/schema/request.py, src/ndif/common/schema/controller.py, src/ndif/services/ray/deployments/modeling/base.py, src/ndif/services/ray/sandbox/model.py, src/ndif/services/ray/tp/model.py, src/ndif/services/ray/deployments/controller/controller.py, docker/postgres/init.sql]
+sources: [src/ndif/services/api/auth.py, src/ndif/services/ray/queue/processor.py, src/ndif/services/ray/queue/replica.py, src/ndif/common/runtime_limit.py, src/ndif/common/types.py, src/ndif/services/api/versioning.py, src/ndif/services/api/app.py, src/ndif/common/providers/postgres.py, src/ndif/common/schema/request.py, src/ndif/common/schema/controller.py, src/ndif/common/errors.py, src/ndif/services/ray/deployments/modeling/base.py, src/ndif/services/ray/sandbox/model.py, src/ndif/services/ray/sandbox/adapters.py, src/ndif/services/ray/sandbox/autograd.py, src/ndif/services/ray/tp/model.py, src/ndif/services/ray/deployments/controller/controller.py, docker/postgres/init.sql]
 ---
 
 # Auth and Limits
@@ -51,29 +51,48 @@ request path:
 | `ModelActor` (the default when `NDIF_MODEL_IMPORT_PATH` is unset) | in-process — this class has no fork |
 | `SandboxModelActor` (compose sets it) | in a runner process |
 | `TPModelActor` (via `NDIF_TP_MODEL_ACTOR_CLASS`) | in-process on every rank — no fork |
-| `SandboxedTPModelActor` (via `NDIF_TP_MODEL_ACTOR_CLASS`) | in one runner the whole group hosts |
 
 So untrusted traffic is only separated from the model when the configured
-classes are the sandboxed ones: `NDIF_MODEL_IMPORT_PATH` (or
+class is the sandboxed one: `NDIF_MODEL_IMPORT_PATH` (or
 `NDIF_DEFAULT_MODEL_ACTOR_CLASS`) set to
-`ndif.services.ray.sandbox.model.SandboxModelActor`, and, if tensor parallelism
-is on, `NDIF_TP_MODEL_ACTOR_CLASS` set to
-`ndif.services.ray.tp.model.SandboxedTPModelActor`. Only the compose file sets
-the first; nothing sets the second.
+`ndif.services.ray.sandbox.model.SandboxModelActor`. Only the compose file sets
+it. Tensor parallelism has no sandbox: `ndif.services.ray.tp.model.TPModelActor`
+is the only tensor-parallel actor, and it runs every request in process, trusted
+or not.
 
-**What the untrusted path cannot do.** The runner holds a weightless meta model
-and the backward pass runs on the host, so today a block on the untrusted path:
+A sandboxed model has to be on a GPU. An untrusted request to a model that is
+not on a GPU fails with `UntrustedOnCPUError` (`src/ndif/common/errors.py`),
+raised by `SandboxModelDeployment.run_in_runner`.
+
+**What the untrusted path cannot do.** The runner holds a weightless meta model,
+so a block on the untrusted path:
 
 - cannot read weights — `model.lm_head.weight` is the runner's meta parameter,
   with a shape and no data;
 - cannot edit weights — a write lands on the meta copy and is a no-op on the
-  host;
-- cannot train — an optimizer stepping `model.parameters()` updates meta tensors
-  and changes nothing;
-- cannot take gradients — every backward pass (`loss.backward()`,
-  `with loss.backward():`, `torch.autograd.grad`) raises `NotImplementedError`
-  telling the user to ask the server's maintainers for trusted access, including
-  one over values detached from the model.
+  host, and an in-place edit of a weight or buffer inside a value the block read
+  lands on a clone and is lost, with no error;
+- cannot train the model — an optimizer stepping `model.parameters()` updates
+  meta tensors and changes nothing;
+- cannot take gradients of the model's weights — refused with a
+  `NotImplementedError` (`WEIGHT` in `src/ndif/services/ray/sandbox/autograd.py`).
+
+Backward passes work and match the trusted path: `loss.backward()`,
+`with loss.backward():` blocks reading `.grad`, `torch.autograd.backward(...)`,
+and training the block's own tensors. The runner refuses the following, each
+with a `NotImplementedError` whose message says so:
+
+- `torch.autograd.grad` (`NO_GRAD_CALL` in
+  `src/ndif/services/ray/sandbox/adapters.py`);
+- `create_graph` and `inputs=`;
+- a backward from several tensors;
+- a backward inside a backward block, and a backward block outside a trace;
+- `register_hook` and `retain_grad()` on a value read from the model (`NO_HOOK`
+  in `src/ndif/services/ray/sandbox/adapters.py`);
+- a backward through an earlier trace's edit (`STALE` in
+  `src/ndif/services/ray/sandbox/autograd.py`);
+- a gradient that has to reach a read as it was before a later in-place edit of
+  it (`EDITED` in `src/ndif/services/ray/sandbox/autograd.py`).
 
 Activations — reads, swaps, in-place edits, `.source`, module calls, caches —
 behave as they do in-process. The mechanics are in
@@ -136,13 +155,15 @@ returns the union. A tag on the user reaches every key the user has, including
 ones created later.
 
 `GET /whoami` (`src/ndif/services/api/app.py` `whoami`) resolves a key to
-`{"email": ..., "tags": [...]}`. A missing or unknown key resolves to
+`{"email": ..., "tags": [...], "runtime_limit": ...}`, the last being the
+caller's [runtime limit](#runtime-limit) and what is left of it. A missing or
+unknown key resolves to
 `{"email": None, "tags": []}`, as does any key with auth off; with auth on, a
 malformed key returns `400` and a Postgres failure `503`.
 
 ## What identity buys you
 
-`Identity` carries `key_id`, `user_id`, `email`, and `user_tags`. Exactly three
+`Identity` carries `key_id`, `user_id`, `email`, and `user_tags`. Exactly four
 tags mean anything to the server:
 
 | Tag | Effect |
@@ -150,11 +171,54 @@ tags mean anything to the server:
 | `trusted` | `request.trusted` and `request.trust_remote_code` — see above |
 | `trust_remote_code` | `request.trust_remote_code` — see [`trust_remote_code`](#trust_remote_code) |
 | `priority` | `request.priority`: the request sorts ahead of all normal traffic for that model, FIFO against other priority requests. |
+| `unlimited` | The request is exempt from the [runtime limit](#runtime-limit). |
 
 Everything else about identity is **observability only**. `email` travels with
 the request across the Ray boundary so every downstream log line and metric
-point can be attributed to a person. There is **no tier system, no quota, and no
-per-model authorization**: any valid key may request any `model_key`.
+point can be attributed to a person. There is **no tier system and no per-model
+authorization**: any valid key may request any `model_key`.
+
+## Runtime limit
+
+A user gets **X minutes of model runtime every Y minutes**, across all models.
+It needs auth on, because a run is billed to the `email` of its key, and there
+is no limit until one is set.
+
+**The limit is the text `X/Y` in the Redis key `runtime_limit`.** The API and
+the dispatcher read it on every check (`src/ndif/common/runtime_limit.py`
+`limit`), so `redis-cli set` changes it on a running deployment at once. The API
+writes `NDIF_RUNTIME_LIMIT` to the key each time it starts (`set_default`). No
+key, or a value that is not `X/Y`, is no limit. A request that carries the
+`unlimited` tag is exempt. The commands are in
+[Enable auth](../runbooks/enable-auth.md#set-a-runtime-limit).
+
+**Refused at the API, and again by the replica worker.** `POST /request`
+answers a user who is out of runtime with `429` and `Runtime limit reached:
+your account gets X min of model runtime every Y min. Try again in N min.`
+(`src/ndif/services/api/app.py` `require_runtime`). `Replica.dispatch`
+(`src/ndif/services/ray/queue/replica.py`) asks again before it sends a request
+to the actor, so requests that were queued when their user ran out get that
+sentence as an `ERROR`, and the worker takes the next one. When the actor
+returns, `charge` takes the time the run took out of the user's budget, whether
+it completed, failed, or hit the execution timeout. A run cut short by an
+eviction is re-queued and not charged.
+
+Either refusal leaves the request in `ERROR`, so it is logged like any other
+request's error: the sentence, on `ndif.request`, with the user's `email`. In
+Loki,
+`sum by (email) (count_over_time({logger="ndif.request"} |= "Runtime limit reached" | json [24h]))`
+is who was refused and how often.
+
+**The budget refills continuously**, X minutes per Y, up to X. It is one budget
+per user (by `email`), so runs on several replicas at once all draw from it. It
+lives in the Redis sorted set `runtime`
+([Redis keys](../reference/redis-keys.md#runtime-limit)), and `GET /whoami`
+reports it.
+
+**A running request is never stopped.** A request starts whenever its user has
+any runtime left, so a user can overdraw by whatever was started, and pays the
+overdraft back before their next request is accepted. The
+[execution timeout](#the-per-request-execution-timeout) bounds each run.
 
 ## Client version gating
 
@@ -213,8 +277,7 @@ timeout. What `interrupt` does to the running code depends on the class:
   the request's runner process (SIGKILL), which closes the
   socket the host thread is reading, then does the same `kill_thread`.
 - **Tensor-parallel.** `TPModelDeployment.interrupt` sets an abort flag every
-  rank checks at a shared checkpoint rather than killing a thread mid-collective;
-  the sandboxed TP class then also stops the runner.
+  rank checks at a shared checkpoint rather than killing a thread mid-collective.
 
 After any of these, the actor's per-request `cleanup` runs before it takes the
 next request.
@@ -228,6 +291,7 @@ next request.
 | Min client python version | `NDIF_MIN_PYTHON_VERSION` | unset | yes, when configured |
 | Request body size | — | — | **no** — measured only |
 | Requests per key / rate limit | — | — | **no** |
+| Runtime per user | the Redis key `runtime_limit`, which the API sets from `NDIF_RUNTIME_LIMIT` as it starts | unset (no limit) | yes, when auth is on and a limit is set; checked when a request arrives and again when it starts, never during it |
 | Queue depth | — | — | **no** — unbounded |
 | Replicas per model | `NDIF_AUTOSCALING_MAX_REPLICAS` | 3 | yes |
 | Per-request execution time | `NDIF_DEFAULT_EXECUTION_TIMEOUT_SECONDS` | unset (no cap) | only if you set it; see above for what the interrupt does |

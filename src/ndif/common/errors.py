@@ -76,13 +76,17 @@ class ArchitectureMismatchError(RequestError):
         )
 
 
-class WeightEditError(RequestError):
-    """An untrusted block edited one of the model's parameters or buffers in
-    place, inside a value it read. The host refuses the write
-    (``sandbox.controls.write_back``) and the request fails."""
+class UntrustedOnCPUError(RequestError):
+    """An untrusted request reached a model that is not on a GPU.
+
+    The sandbox runs the block in another process and shares the model's
+    activations with it as GPU memory (``sandbox.share``), which a model on the
+    CPU does not have.
+    """
 
     def __init__(self) -> None:
         super().__init__(
-            "Your code tried to edit the model's weights or buffers, which is "
-            "prohibited."
+            "This model is deployed on the CPU, and requests without trusted "
+            "access need a model on a GPU. Ask the maintainers of this NDIF "
+            "server for a GPU deployment of the model, or for trusted access."
         )

@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import types
 
 from ndif.common.schema.request import BackendRequestModel
 from ndif.services.api import auth
@@ -31,7 +32,8 @@ def _validate(monkeypatch, identity, **fields):
 
     monkeypatch.setattr(auth, "verify_api_key", verify)
     data = BackendRequestModel(model_key="m", **fields).model_dump_json(exclude_unset=True)
-    return asyncio.run(auth.validate_request(data=data, api_key="key"))
+    http_request = types.SimpleNamespace(state=types.SimpleNamespace())
+    return asyncio.run(auth.validate_request(http_request, data=data, api_key="key"))
 
 
 class TestValidateRequest:

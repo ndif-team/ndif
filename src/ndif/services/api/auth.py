@@ -31,7 +31,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-from fastapi import Form, Header, HTTPException
+from fastapi import Form, Header, HTTPException, Request
 from pydantic import ValidationError
 
 from ndif.common.providers.postgres import PostgresProvider
@@ -125,6 +125,7 @@ async def verify_api_key(api_key: Optional[str]) -> Optional[Identity]:
 
 
 async def validate_request(
+    http_request: Request,
     data: str = Form(..., description="JSON-encoded BackendRequestModel data"),
     api_key: Optional[str] = Header(default=None, alias="ndif-api-key"),
 ) -> BackendRequestModel:
@@ -163,4 +164,7 @@ async def validate_request(
         # Trusted when the client didn't say; explicit tags are left untouched.
         request.tags = {"trusted"}
 
+    # Where the API's error handlers find it: a failure from here on is logged
+    # as this request's ERROR, with its caller.
+    http_request.state.request = request
     return request

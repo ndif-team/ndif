@@ -2,15 +2,14 @@
 
 The **host half** of a sandboxed request: the runner holds the user's block and
 its workers, this holds the model, and the two take turns over a socket. As the
-forward pass reaches each location, the matching worker is resumed in the runner,
-handed the value, and its edit written back.
+forward pass reaches each location, the matching worker is resumed in the runner
+and handed the value. The value is the host's own memory (``wire.py``), so an
+edit the block makes in place is already made here.
 
-Deliberately free of Ray, of the request types, and of the actor:
-a driver needs a model, a dtype, a socket and somewhere to put log lines. That is
-what lets something other than the model actor be a host — a tensor-parallel
-shard has a model and a socket and is not an actor, and a test has neither a Ray
-cluster nor a queue. `SandboxModelDeployment` is now a thin adapter that owns the
-runner pool and hands the driver a connection.
+Deliberately free of Ray, of the request types, and of the actor: a driver
+needs a model, a dtype, a link and somewhere to put log lines. That is what lets
+a test be a host with neither a Ray cluster nor a queue. `SandboxModelDeployment`
+owns the runner pool and hands the driver a link.
 
 The split follows the wire. Everything here answers the runner; everything in the
 actor answers the client.
@@ -27,9 +26,10 @@ from nnsight.intervention.interleaver import EarlyStopException, Event, Mediator
 from nnsight.util import apply
 
 from ..deployments.modeling.nns import request_dtype
-from .controls import HANDLERS, compact, kept_by, serve_recursive_source, write_back
-from .link import Link
+from .autograd import HostGraph
+from .controls import HANDLERS, backward, kept_by, serve_recursive_source
 from .messages import (
+    Backward,
     Control,
     Dangling,
     Done,
@@ -64,35 +64,6 @@ class RunnerError(Exception):
     ) -> None:
         super().__init__(message)
         self.cause_type = cause_type
-
-
-def landing(model) -> Callable:
-    """``torch.load``'s ``map_location`` for what a runner sends this host.
-
-    A tensor sent from a GPU this model's weights are on is rebuilt on that GPU.
-    Anything else (a CPU tensor the block made, another rank's card) is rebuilt on
-    ``model.device``.
-
-    The first half matters for a model a device map spreads over several cards.
-    A value a block edits is written back to the host, and a read of
-    ``model.output`` carries the whole KV cache. Accelerate's hooks move an
-    activation back to the card of the module that takes it next, but they never
-    move a cache. So a cache rebuilt on ``model.device`` stays there, and the next
-    forward's ``torch.cat`` in the first layer on another card fails with "Expected
-    all tensors to be on the same device".
-
-    On a host with one card, which is every tensor-parallel rank, both halves
-    rebuild on ``model.device``.
-    """
-    cards = {str(device) for device in model.devices if device.type == "cuda"}
-    home = str(model.device)
-
-    def land(storage, location):
-        if location in cards:
-            return None  # torch then rebuilds it where it was saved from
-        return torch.serialization.default_restore_location(storage, home)
-
-    return land
 
 
 class MediatorProxy(Mediator):
@@ -144,6 +115,9 @@ class MediatorProxy(Mediator):
             self.pending = pending
             self.driver.barrier_arrival(self)
             return
+        if pending.provider.startswith("grad."):
+            # A backward block asks for a tensor's gradient (`controls.backward`).
+            self.driver.graph.watch(int(pending.provider[len("grad."):]))
         # A park on a model location carries the worker's pin where the
         # occurrence goes.
         pin = pending.iteration
@@ -154,21 +128,14 @@ class MediatorProxy(Mediator):
         occurrence = pin if pin is not None else self.occurrence(pending.provider)
         self.pending = pending._replace(iteration=occurrence)
 
-    def resume(self, message, served=None) -> None:
+    def resume(self, message) -> None:
         """One exchange with the worker: send ``message``, which switches it in,
-        and adopt the park it answers with.
-
-        ``served`` is the value a read handed the worker. If the block edited its
-        copy in place, the park brings the copy back (``Park.edited``), and it is
-        written into ``served`` before anything else happens at this location.
-        """
+        and adopt the park it answers with."""
         answer = self.link.request(message, Park, Stop)
         if isinstance(answer, Stop):
             # A worker asked to halt the run; unwind the forward pass, which the
             # model's interleaver __exit__ swallows as an intentional early stop.
             raise EarlyStopException()
-        if answer.edited is not None:
-            write_back(served, answer.edited, self.driver.kept)
         self.adopt(answer.pending)
 
     def settle_control(self) -> None:
@@ -239,12 +206,7 @@ class MediatorProxy(Mediator):
                     args[0],
                 ),
             )
-        # What crosses is a compact copy of a read; an edit of it comes back to
-        # the value itself, which is a view into the forward's own tensors.
-        served = args[0] if args else None
-        if args:
-            args = (compact(served),)
-        self.resume(Resume(self.id, args, self.iteration), served)
+        self.resume(Resume(self.id, args, self.iteration))
         self.settle_control()
         return self.pending
 
@@ -279,13 +241,10 @@ class SandboxDriver:
         # kept here too and re-armed just after entry (`interleave`). Reset per
         # interleave, like `sourced` itself (per-run, cleared on entry).
         self.armed: "set[str]" = set()
-        # Where the model's parameters and buffers are stored, which a block's
-        # in-place edit is never written into (`controls.write_back`). Collected
-        # per driver, so per request, because the addresses change when a cached
-        # model is moved back onto its cards.
-        self.kept = kept_by(model._module)
+        self.link = None
+        self.graph = None
 
-    def pump(self, connection) -> "tuple[bytes, Optional[float]]":
+    def pump(self, link) -> "tuple[bytes, Optional[float]]":
         """Service the runner until it reports the block finished.
 
         Returns ``(saved-values blob, deserialize_ms)``. The blob is already a
@@ -295,25 +254,29 @@ class SandboxDriver:
             RunnerError: the block failed, carrying the traceback the runner
                 formatted (tracebacks don't survive serialization).
         """
-        # Set once, here, because this is where a host takes charge of a runner:
-        # every tensor the runner sends is then rebuilt straight onto one of this
-        # host's cards (`landing` says which). It matters because the processes on
-        # this socket do not share a device -- one runner serves a whole
-        # tensor-parallel group, so a tensor rebuilt from its bytes would otherwise
-        # arrive on the sender's card and be mixed into a different rank's forward.
-        # Doing it in the deserializer, not in a walk over the message afterwards,
-        # keeps a tensor from being allocated on the sender's card first, which
-        # under tensor parallelism is another rank's memory budget.
-        connection.map_location = landing(self.model)
+        self.link = link
+        # The runner is never handed one of the model's own tensors: the link
+        # sends a clone of anything stored where a parameter or a buffer is.
+        # Collected per request, because the addresses change when a cached
+        # model is moved back onto its cards.
+        link.kept = kept_by(self.model._module)
+        # A tensor the block made on the CPU comes by value, and goes where the
+        # model is.
+        link.home = self.model.device
+        self.graph = HostGraph(link)
         # A line the block printed and a failure of the block can arrive at any
         # point, so the link deals with them wherever this host is waiting:
         # callers waiting on a specific reply don't have to untangle them.
-        link = Link(connection, always={Print: self._log, Failed: self._fail})
+        link.always.update({Print: self._log, Failed: self._fail})
         while True:
-            message = link.receive(Interleave, End)
+            message = link.receive(Interleave, Backward, End)
             if isinstance(message, End):
                 return message.saved, message.deserialize_ms
-            self.interleave(link, message)
+            if isinstance(message, Backward):
+                # A backward between two traces of a session.
+                link.send(Reply(None, (backward(self, None, message),)))
+            else:
+                self.interleave(link, message)
 
     def _log(self, message) -> None:
         self._on_log(message.text)
@@ -391,9 +354,9 @@ class SandboxDriver:
         for inputs, invoke_kwargs in invokes:
             batcher.add(*inputs, **invoke_kwargs)
         args, assembled = batcher.assemble(fn)
-        # Still needed with `map_location` doing the rest: the batcher and tokenizer
-        # run *here*, so these tensors are made on this host and never crossed the
-        # wire. Nothing else would put them on the model's card.
+        # The batcher and tokenizer run *here*, so these tensors are made on
+        # this host and never crossed the socket. Nothing else would put them on
+        # the model's card.
         args, kwargs = self._to_device((args, {**assembled, **kwargs}))
         return batcher, args, kwargs
 
@@ -442,6 +405,8 @@ class SandboxDriver:
             # Leave the interleaver clean so the next run starts fresh.
             interleaver.mediators = []
             interleaver.batcher = None
+            # The tensors the runner linked to this trace's graph go with it.
+            self.graph.end_trace()
         try:
             link.send(Done(result))
         except OSError:

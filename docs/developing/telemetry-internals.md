@@ -125,7 +125,7 @@ wrapper is also an instance of the cause's class, and
 `RayTaskError[CachedActorError]` over Ray Client. Query the bracketed part; no
 brackets means the cause was absent. The model actor's `model execution
 errored` event goes through the deployment's `error_name` seam: a sandboxed failure
-arrives as a `RunnerError`, and `SandboxHost.error_name` records the type name the
+arrives as a `RunnerError`, and `SandboxModelDeployment.error_name` records the type name the
 runner shipped, so a user mistake counts the same sandboxed or not.
 
 The densest emitter is `src/ndif/common/schema/request.py`

@@ -1,18 +1,17 @@
 """A sandboxed block on a model split over several cards keeps the KV cache in place.
 
-Every value a block reads is written back to the host when the block moves on,
-so in-place edits reach the forward. The host rebuilt everything the runner sent
-on ``model.device``, which for a model a device map spreads over several cards is
-the first card. A read of ``model.output`` carries the whole ``past_key_values``,
-and accelerate's hooks never move a cache, so it stayed on the first card. The
-next forward's first layer on another card then failed in the cache update:
-``RuntimeError: Expected all tensors to be on the same device, but got tensors is
-on cuda:1, different from other tensors on cuda:0 (when checking argument in
-method wrapper_CUDA_cat)``. A cache passed from one trace into the next failed
-the same way. The trusted path was unaffected.
+A read of ``model.output`` carries the whole ``past_key_values``, whose tensors
+are on the cards of the layers that made them, and accelerate's hooks never move
+a cache. The runner is handed each tensor's own memory (``sandbox/share.py``), so
+each stays on its card: the next forward's layers find their cache where they
+left it, and a cache passed from one trace into the next arrives on the cards it
+came from.
 
-The fix is the host's ``map_location`` (``driver.landing``): a tensor sent from
-one of the model's cards is rebuilt on that card.
+When tensors crossed as bytes, the host rebuilt everything the runner sent on the
+model's first card, and the next forward's first layer on another card failed in
+the cache update: ``RuntimeError: Expected all tensors to be on the same device,
+but got tensors is on cuda:1, different from other tensors on cuda:0 (when
+checking argument in method wrapper_CUDA_cat)``.
 
 Same harness as ``test_sandbox_iter_pins``, whose helpers this imports: no server
 and no Ray, a runner spawned over a Unix socket and a ``SandboxDriver`` pumping

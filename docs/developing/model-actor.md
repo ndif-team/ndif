@@ -57,10 +57,13 @@ execution autocasts to.
 `__init__` connects Loki and Influx first — each Ray actor is its own process, so
 sinks installed on the driver don't exist here. Their config arrives via the actor's
 `runtime_env`, filled from the controller's environment (`_provider_runtime_env` in
-`src/ndif/services/ray/deployments/controller/cluster/deployment.py`) along with `NDIF_SERVICE=model`,
-`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, and
+`src/ndif/services/ray/deployments/controller/cluster/deployment.py`) along with `NDIF_SERVICE=model` and
 `RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1` — that last one matters, because the
-actor sees *every* GPU on the node and targets the assigned ones itself. The actor
+actor sees *every* GPU on the node and targets the assigned ones itself.
+`PYTORCH_CUDA_ALLOC_CONF` is not set: the actor runs with torch's default
+allocator, because memory from `expandable_segments:True` cannot be shared with a
+sandbox runner
+([the cost](../runbooks/model-oom-on-deploy.md#what-the-ledger-does-not-know)). The actor
 registers as `{replica_id}:ModelActor:{model_key}` in the `NDIF` namespace
 (`Deployment.name`), which is what the queue looks up (`model_handle` in
 `src/ndif/common/providers/ray.py`).
@@ -281,13 +284,14 @@ output as `Print` messages instead.
 
 An exception out of the raced block is formatted by
 `BaseModelDeployment.format_error` and becomes the ERROR description verbatim: a
-`RequestError` (unreadable payload, architecture mismatch, a refused weight edit) reports its own sentence;
+`RequestError` (unreadable payload, architecture mismatch, an untrusted request to a model that is not on a GPU) reports its own sentence;
 anything else goes through nnsight's `clean_traceback`, which drops nnsight
 internals, then `filter_traceback`, which drops this actor's wrapper frames, leaving
 the user's code with the line text the linecache registration supplied. It also
 returns a *fatal* flag — the CUDA messages in `_UNRECOVERABLE_CUDA_ERRORS`
 ("device-side assert triggered", "an illegal memory access was encountered",
-"unspecified launch failure") poison the process's CUDA context permanently, so `finally` calls
+"unspecified launch failure", "uncorrectable ECC error encountered",
+"unrecognized error code") poison the process's CUDA context permanently, so `finally` calls
 `BaseModelDeployment.restart`, i.e. `ray.kill(current_actor, no_restart=False)`, and
 `max_restarts=-1` brings the replica back. `BaseModelDeployment.error_name` names
 the failure for telemetry (`error_type`): the exception's class name here; the

@@ -19,7 +19,7 @@ Two faces were *not* covered by #305 and are fixed alongside these tests:
   recorded ``OutOfOrderError`` — the issue's misattribution, surviving in a
   milder form. The runner now ships the terminal exception's class name on the
   ``Failed`` message (``execute._run``), ``RunnerError`` carries it as
-  ``cause_type``, and ``SandboxHost.error_name`` hands it to ``report``.
+  ``cause_type``, and ``SandboxModelDeployment.error_name`` hands it to ``report``.
 * **A failure the host raises itself** — applying a bad swapped value such that
   the forward step raises host-side — must surface as that exception, never as
   whatever pipe noise follows when the runner's socket goes down. This already
@@ -29,7 +29,7 @@ Two faces were *not* covered by #305 and are fixed alongside these tests:
 
 Same stack-free harness as ``test_sandbox_iter_pins`` (#296) /
 ``test_sandbox_barriers`` (#294), whose helpers this imports: no server and no
-Ray — a real gpt2 on CPU, a runner spawned over a Unix socket, a
+Ray — a real gpt2 on a GPU, a runner spawned over a Unix socket, a
 ``SandboxDriver`` pumping it.
 """
 

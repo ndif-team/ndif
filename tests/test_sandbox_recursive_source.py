@@ -31,7 +31,7 @@ instruments it host-side so the forward runs the instrumented copy and the
 inner ops become ordinary locations the proxies serve.
 
 Same stack-free harness as ``test_sandbox_iter_pins`` (#303), whose helpers
-this imports — no server, no Ray: a real gpt2 on CPU, a spawned runner, a
+this imports — no server, no Ray: a real gpt2 on a GPU, a spawned runner, a
 ``SandboxDriver`` over the socket, the trusted/local run as ground truth. The
 model here is its own fixture because the documented probabilities route needs
 ``attn_implementation="eager"`` (the default sdpa lowers the softmax into a C
@@ -59,7 +59,7 @@ GENERATE = dict(max_new_tokens=3, min_new_tokens=3, do_sample=False)
 
 @pytest.fixture(scope="module")
 def model():
-    """A dispatched gpt2 on CPU with **eager** attention, so the attention
+    """A dispatched gpt2 on a GPU with **eager** attention, so the attention
     interface the trace drills into is the Python one whose ``attn_weights_2``
     is the post-softmax probabilities — the route the issue names."""
     from nnsight import TransformersModel
@@ -68,7 +68,7 @@ def model():
         return TransformersModel(
             REPO,
             task="text-generation",
-            device="cpu",
+            device="cuda:0",
             dispatch=True,
             attn_implementation="eager",
         )
@@ -99,7 +99,7 @@ def both_ways(model, block):
 
 def snapshot(vals):
     return {
-        key: value.detach().clone() if isinstance(value, torch.Tensor) else value
+        key: value.detach().cpu() if isinstance(value, torch.Tensor) else value
         for key, value in vals.items()
     }
 
@@ -205,12 +205,13 @@ class TestRecursiveSource:
 
 
 def run_sandboxed_measured(model, blob: bytes):
-    """``run_sandboxed`` with every host->runner frame's size recorded.
+    """``run_sandboxed``, also returning how many copies of the model's weights
+    the host made for the runner.
 
     The serve for an armed drill must carry a description, never the callable
-    (#312) — so the largest thing the host ever sends is bounded by the request
-    payload, kilobytes, and a weighted module leaking onto the wire (megabytes)
-    is unmissable.
+    (#312). A module that crossed would take its weights with it, and the link
+    sends a clone of each weight it is asked to send (``wire.Link.clones``), so
+    a count of zero says none did.
     """
     import io
 
@@ -219,15 +220,13 @@ def run_sandboxed_measured(model, blob: bytes):
     from ndif.services.ray.sandbox.messages import Payload
 
     sandbox = host.spawn(model_key=model.to_model_key())
-    sizes = []
+    link = sandbox.connection()
     try:
-        connection = sandbox.connection()
-        send_raw = connection.send_raw
-        connection.send_raw = lambda data: (sizes.append(len(data)), send_raw(data))
-        connection.send(Payload(blob, False, "torch.float32", None, {}))
-        data, _ = SandboxDriver(model, torch.float32).pump(connection)
-        return torch.load(io.BytesIO(data), weights_only=False)["vals"], sizes
+        link.send(Payload(blob, False, "torch.float32", {}))
+        data, _ = SandboxDriver(model, torch.float32).pump(link)
+        return torch.load(io.BytesIO(data), weights_only=False)["vals"], len(link.clones)
     finally:
+        link.close()
         sandbox.stop()
 
 
@@ -262,19 +261,14 @@ class TestRefusalWordings:
         with model.trace(PROMPT, backend=capture) as tracer:
             vals = nnsight.save({})
             block(model, tracer, vals)
-        sandboxed, sizes = run_sandboxed_measured(model, capture.blob)
+        sandboxed, weights_sent = run_sandboxed_measured(model, capture.blob)
 
         assert sandboxed["error_text"] == local["error_text"]
         assert "SourceNotAvailable" in sandboxed["error_text"]
         assert "calls a submodule" in sandboxed["error_text"]
-        # The final frame is DONE carrying the forward's own result (logits +
-        # KV cache, legitimately megabytes); everything before it is parks and
-        # control replies. c_fc alone is ~9.4 MB in fp32; the request payload
-        # is kilobytes.
-        serve_sizes = sizes[:-1]
-        assert max(serve_sizes) < 512 * 1024, (
-            f"a host->runner frame was {max(serve_sizes)} bytes — module-sized, "
-            f"so the callable (or the module) crossed the socket"
+        assert weights_sent == 0, (
+            f"the host sent {weights_sent} of the model's weights, so the "
+            f"callable (or the module) crossed the socket"
         )
 
     def test_assignment_target_wording(self, model):

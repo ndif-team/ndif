@@ -68,7 +68,7 @@ def test_a_replica_stamps_the_request_before_it_dispatches_it(monkeypatch):
     seen = []
 
     class Request:
-        id, api_key, email, replica_id = "r", None, None, None
+        id, api_key, email, tags, replica_id = "r", None, None, set(), None
 
         async def arespond(self, status, description):
             seen.append((status, self.replica_id))

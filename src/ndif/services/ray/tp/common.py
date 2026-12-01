@@ -17,12 +17,45 @@ Nothing here may branch on rank except where a collective genuinely has a root
 from __future__ import annotations
 
 import logging
+import pickle
 from typing import Any, Dict, List
 
 from ..deployments.modeling.nns import seed_block as seed_ranks  # noqa: F401
-from ..sandbox.protocol import Channel
+from ..sandbox.wire import recv_frame, send_frame
 
 logger = logging.getLogger("ndif.modeling")
+
+
+class Channel:
+    """A framed message channel over one socket: what rank 0 and a shard talk
+    over. The messages are tuples of plain values, pickled.
+
+    A timeout applies to each `recv` **syscall**, not to a whole frame, so a
+    timeout between a header and its body leaves the stream mid-frame and every
+    later read misinterprets body bytes as a length. Treat a failed `recv` as
+    fatal to the channel.
+    """
+
+    def __init__(self, sock) -> None:
+        self.sock = sock
+
+    def send(self, value) -> None:
+        send_frame(self.sock, pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL))
+
+    def recv(self, timeout=None):
+        if timeout is None:
+            return pickle.loads(recv_frame(self.sock))
+        self.sock.settimeout(timeout)
+        try:
+            return pickle.loads(recv_frame(self.sock))
+        finally:
+            self.sock.settimeout(None)
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
 
 # The degree is the number of GPUs the controller assigned: it only places a
 # replica tensor-parallel when the model shards evenly into exactly that many

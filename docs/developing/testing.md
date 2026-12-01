@@ -23,8 +23,9 @@ and skip themselves if nothing answers at `http://localhost:8001`:
 | `test_sandbox_conformance.py` | a stack + gpt2 | trusted and untrusted run the same script and are compared |
 | `test_tensor_parallel_remote.py` | a stack + a deployed tensor-parallel replica | a model split across GPUs; skips unless that replica is HOT (the module docstring has the deploy) |
 
-**Model, no server** — a real gpt2 on CPU, a spawned runner and a `SandboxDriver`
-over the socket, compared against the local run; no Ray:
+**Model, no server** — a real gpt2 on a GPU, a spawned runner and a `SandboxDriver`
+over the socket, compared against the local run; no Ray. Each file skips without
+a GPU:
 
 | File | Covers |
 |---|---|
@@ -33,25 +34,25 @@ over the socket, compared against the local run; no Ray:
 | `test_sandbox_error_masking.py` | errors crossing the sandbox as themselves (`OutOfOrderError`, the host's own exception — never `BrokenPipeError`), and telemetry's `error_type` naming the real type on both paths (the `report`-wiring tests also need `ray` importable) |
 | `test_sandbox_recursive_source.py` | recursive `.source` over the socket, against the local run |
 | `test_sandbox_adhoc_calls.py` | an ad-hoc module call (`hook=False` and `hook=True`) leaving the module's real occurrence alone |
-| `test_sandbox_gradients.py` | every form of backward pass refused with the trusted-access message |
-| `test_sandbox_writeback.py` | an in-place edit of a value a block read, and a read of a layer's `.input` in a cached generate, leaving the forward its own tensors and KV cache; the runner sending a read back only when the block edited it; a read carrying only its own invoke's rows |
+| `test_sandbox_gradients.py` | backward passes returning gradients equal to the trusted path's (`loss.backward()`, backward blocks reading and assigning `.grad`, `torch.autograd.backward`, training the block's own tensors over a session); each refused form raising its `NotImplementedError`; the host's GPU memory flat from one request to the next and over a long training session |
+| `test_sandbox_shared_memory.py` | a block working on the host's own tensors: an in-place edit of a value it read reaching the forward whenever the block makes it, a read of a layer's `.input` in a cached generate leaving the forward its KV cache, a tensor the block gave the model coming back as the same object, a CPU tensor crossing by value, a read sending no values, the host keeping only what the block still holds, an in-place edit of a weight being lost, and a runner killed mid-request leaving the host's memory as it was |
 | `test_sandbox_stop.py` | `tracer.stop()`: the trace after a stopped one in a session, and the other invoke parked on the visit the stop fired at |
 | `test_sandbox_template.py` | runners forked from a `Template`: one serves a request, forks draw their own random numbers, stop and template close end them, a runner whose parent is gone exits, and CUDA starts early only with `NDIF_SANDBOX_PRELOAD_CUDA`, on the card the runner is given |
-| `test_sandbox_host.py` | the actor's half: `SandboxHost.run_in_runner` with a real pool of one runner, and the block's prints reaching the client as `LOG` |
+| `test_sandbox_host.py` | the actor's half: `SandboxModelDeployment.run_in_runner` with a real pool of one runner, the block's prints reaching the client as `LOG`, and a model on the CPU refusing an untrusted request |
 | `test_sandbox_egress.py` | a runner confined by `NDIF_SANDBOX_EGRESS`: its block reaches a stand-in proxy through the door and cannot dial the proxy's own address, a pool without a template confines its runners too, a runner that cannot be confined does not start, and the door adds the proxy's authority to the certificate bundle. The confined cases skip on a host without unprivileged user namespaces |
-| `test_sandbox_two_hosts.py` | two hosts, each with its own gpt2, driving one runner through the `Fanout`, the second as a follower: the path a tensor-parallel group takes |
 
 **Offline** — no model, no server, no GPU:
 
 | File | Covers |
 |---|---|
 | `test_placement.py` | placement arithmetic, eviction bookkeeping and placement overrides over synthetic nodes, plus process-free checks of the tensor-parallel and sandbox actor plumbing (seeding, runner env, error reporting, the opt-in switch) |
-| `test_fanout.py` | the `Fanout` barrier that lets one runner drive several ranks |
-| `test_link.py` | `Link` against a scripted peer: a reply received by type, messages that can arrive at any point, and a message nobody was waiting for |
+| `test_wire.py` | `Link` against a scripted peer: a reply received by type, messages that can arrive at any point, a message nobody was waiting for, and the tensors in a message found at any depth, with a CPU tensor crossing by value |
 | `test_replica_wait.py` | what counts as "not yet" versus "never" when waiting on a replica |
 | `test_node_registry.py` | the controller noticing nodes that are gone (a stale registry after mass node loss) and `summarize_error` producing a useful line |
 | `test_inline_result_cap.py` | `NDIF_MAX_SOCKET_RESULT_BYTES`: its default, and that `to_env()` carries it to a model actor |
 | `test_result_serialization.py` | the result pickler: client classes round-trip as themselves, block-born classes as working twins, CUDA tensors to CPU |
+| `test_request_gates_offline.py` | `POST /request`'s dependencies through the real route: the version gate before the key, and the 429 for a caller out of runtime |
+| `test_runtime_limit_offline.py` | the runtime limit: the budget's arithmetic, the API refusing and reporting it, a replica refusing and charging |
 | `test_task_key_offline.py` | the pipeline task's place in the model key, config files and spec normalization |
 | `test_utils.py` | the per-request report helpers in `src/ndif/services/ray/deployments/modeling/util.py` (`request_meta`, OOM shortfall) |
 | `test_egress_policy.py` | the egress proxy's policy (`docker/egress/allowlist.py`), one request at a time: which hosts, methods and ports pass, a Host header that names another host, a refused body that is streamed. Needs mitmproxy, which NDIF does not install: skips without it |
@@ -77,7 +78,8 @@ python -m venv --system-site-packages .venv && . .venv/bin/activate   # optional
 pip install -e ".[dev]"
 ```
 
-The offline and model-only files run with nothing else: `pytest tests/test_placement.py`.
+The offline files run with nothing else: `pytest tests/test_placement.py`. The
+model-only files also need a GPU.
 For the live files, bring a stack up and let it settle — the `ray` service needs a
 GPU and the NVIDIA container toolkit, and it is slow to boot:
 
@@ -159,6 +161,9 @@ run in a runner process:
    `NDIF_DEFAULT_MODEL_ACTOR_CLASS`. A hand-run `ndif start ray` that sets neither
    has no sandbox to use.
 
+The model also has to be on a GPU: an untrusted request to one that is not fails
+with `UntrustedOnCPUError` (`src/ndif/common/errors.py`).
+
 With compose, condition 2 holds. nnsight's request envelope has no `tags` field,
 so condition 1 means injecting it: `tests/conftest_untrusted.py` patches
 `RequestModel.metadata` to add `"tags": []`, as a plugin that forces the
@@ -168,10 +173,10 @@ whole run untrusted:
 PYTHONPATH=tests pytest tests/test_nnsight_remote.py -p conftest_untrusted
 ```
 
-Compare against the trusted run. The untrusted path's known limits — gradients,
-weight access, training — are listed in
-[Sandbox internals](sandbox-internals.md#what-the-untrusted-path-cannot-do), so
-`TestRemoteGradients` is expected to fail there.
+Compare against the trusted run. The untrusted path's known limits — weight
+access, training the model's parameters, some forms of backward pass — are
+listed in
+[Sandbox internals](sandbox-internals.md#what-the-untrusted-path-cannot-do).
 
 `tests/test_sandbox_conformance.py` turns the comparison into an assertion: it runs
 one script both ways against a live server and compares the results. It refuses to

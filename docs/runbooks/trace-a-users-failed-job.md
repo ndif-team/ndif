@@ -79,6 +79,7 @@ Only the first `ERROR` is logged; a later one for the same request (see
 | Last stage | Where it failed | Look at |
 |---|---|---|
 | nothing | rejected before a request object existed: 401/400/403 auth, 422 bad envelope, 400 client version gate, 503 backend down — `api request rejected: <code>` | `ndif.api`; [Enable auth](enable-auth.md) |
+| none, with the `error` logged | refused by the API after the key was checked: the 429 of the [runtime limit](../concepts/auth-and-limits.md#runtime-limit) | `ndif.api`, `api request rejected: 429` |
 | `received` | never enqueued — the API failed between accepting and pushing to Redis | `ndif.api`, `api unhandled error` |
 | `queued` / `provisioning` / `deploying` | provisioning failed and every queued request for the model was errored | `ndif.queue.processor` |
 | `dispatched` | the handoff to the actor failed, or the job was killed or purged before the actor reported running | `ndif.queue.replica` |
@@ -93,8 +94,8 @@ last frames are greenlet/threading or NDIF paths, it's the server.**
 On the untrusted path the runner catches the exception where it is live, formats
 the traceback there and ships the text back
 (`src/ndif/services/ray/sandbox/execute.py` `_run`);
-`SandboxHost.format_error` passes it through as a non-fatal user error
-(`src/ndif/services/ray/sandbox/model.py` `SandboxHost.format_error`). On the
+`SandboxModelDeployment.format_error` passes it through as a non-fatal user error
+(`src/ndif/services/ray/sandbox/model.py` `SandboxModelDeployment.format_error`). On the
 trusted path `BaseModelDeployment.format_error`
 (`src/ndif/services/ray/deployments/modeling/base.py`) strips only nnsight's
 frames and those of its own file. The traceback the user sees still carries

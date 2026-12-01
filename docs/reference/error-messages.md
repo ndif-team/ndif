@@ -3,7 +3,7 @@ title: Error Messages
 one_liner: Exact-text lookup for every error NDIF produces — what the user sees, what the server logs say, whose fault it is, and whether retrying helps.
 tags: [errors, reference, api, queue, sandbox]
 related: [docs/operating/troubleshooting.md, docs/runbooks/trace-a-users-failed-job.md, docs/runbooks/debug-a-stuck-request.md, docs/concepts/status-and-results.md, docs/concepts/request-lifecycle.md, docs/reference/http-api.md, docs/developing/model-actor.md, docs/developing/sandbox-internals.md, docs/developing/queue-internals.md, docs/developing/nnsight-integration.md]
-sources: [src/ndif/common/errors.py, src/ndif/services/api/app.py, src/ndif/services/api/auth.py, src/ndif/services/api/versioning.py, src/ndif/services/ray/queue/dispatcher.py, src/ndif/services/ray/queue/processor.py, src/ndif/services/ray/queue/replica.py, src/ndif/services/ray/deployments/modeling/base.py, src/ndif/services/ray/deployments/modeling/util.py, src/ndif/services/ray/sandbox/driver.py, src/ndif/services/ray/sandbox/host.py, src/ndif/services/ray/sandbox/protocol.py, src/ndif/services/ray/sandbox/model.py, src/ndif/common/providers/ray.py, src/ndif/common/providers/objectstore.py, src/ndif/cli/lib/_common.py]
+sources: [src/ndif/common/errors.py, src/ndif/services/api/app.py, src/ndif/services/api/auth.py, src/ndif/services/api/versioning.py, src/ndif/services/ray/queue/dispatcher.py, src/ndif/services/ray/queue/processor.py, src/ndif/services/ray/queue/replica.py, src/ndif/services/ray/deployments/modeling/base.py, src/ndif/services/ray/deployments/modeling/util.py, src/ndif/services/ray/sandbox/driver.py, src/ndif/services/ray/sandbox/host.py, src/ndif/services/ray/sandbox/wire.py, src/ndif/services/ray/sandbox/model.py, src/ndif/common/providers/ray.py, src/ndif/common/providers/objectstore.py, src/ndif/cli/lib/_common.py]
 ---
 
 # Error Messages
@@ -44,6 +44,10 @@ Logged by `src/ndif/services/api/app.py` `log_http_exception` as
 `api request rejected: <code>` (logger `ndif.api`; 5xx at ERROR, 4xx at INFO), with
 the detail as a field.
 
+A `POST /request` that fails after its key was checked also has its request
+moved to `ERROR` (`error_request`), so it gets the usual `ndif.request` record
+with the caller's `email`. What the client is sent is the same.
+
 | Text the user sees (after `Failed to send request:`) | Code | Whose fault, and what to do | Retry? |
 |---|---|---|---|
 | `Missing or invalid API key. Please visit …` | 401 | User: auth is on and no `ndif-api-key` header arrived. Set `CONFIG.API.APIKEY` / `NDIF_API_KEY` on the client | after fixing |
@@ -82,12 +86,13 @@ The request was accepted and something failed later. `RemoteBackend` raises
 
 | Text the user sees | What the server logs say | Whose fault | Fatal? Retry? |
 |---|---|---|---|
-| A traceback through the user's own lines | `model execution errored` (`ndif.modeling`); `error_type` is the exception's class — on the sandboxed path the terminal exception carried by `RunnerError`, not the wrapper | User | Not fatal. Retry is pointless until the code changes. Two CUDA messages are the exception — [below](#the-two-fatal-cuda-errors) |
+| A traceback through the user's own lines | `model execution errored` (`ndif.modeling`); `error_type` is the exception's class — on the sandboxed path the terminal exception carried by `RunnerError`, not the wrapper | User | Not fatal. Retry is pointless until the code changes. Five CUDA messages are the exception — [below](#the-fatal-cuda-errors) |
 | `OutOfOrderError: '<location>' was requested but the model already ran past it` | as above | User: a block accessed modules out of forward-pass order | Not fatal |
 | `ValueError: A barrier was never reached by every block it waits for; check the count it was created with` | as above | User: a `tracer.barrier(n)` whose `n` exceeds the blocks that call it | Not fatal |
 | `Your request payload could not be read (<Type>: <detail>). It may be truncated or corrupted in transit, …` | the same sentence | User or network: truncated, corrupted, or compressed differently than `compress` declared. A `ModuleNotFoundError` in `<detail>` means the block references a package the server lacks; an `AttributeError`/`UnpicklingError` on a class means mismatched nnsight versions | Not fatal. Re-send once; if it repeats, compare versions |
 | `The model architecture on this server doesn't match the one your code was traced against: it has no module at '<path>'.` followed by the `ndif.compare()` recipe | the same sentence | User's environment: the client built a different module tree, nearly always a `transformers` difference. `<path>` is the *first* diverging path, not the layer the user reached for | Not fatal. Align versions, then retry |
-| `Your code tried to edit the model's weights or buffers, which is prohibited.` | the same sentence, `error_type=WeightEditError` | User, untrusted requests only: the block edited in place one of the model's parameters or buffers, which a value it read held: an argument of an operation under `.source`, or the input or output of a module that passes the tensor on. The host refuses the write and the model is unchanged (`src/ndif/services/ray/sandbox/controls.py` `write_back`) | Not fatal. The same code fails the same way; assign a new value to the location instead (`module.output = ...`) |
+| `This model is deployed on the CPU, and requests without trusted access need a model on a GPU. Ask the maintainers of this NDIF server for a GPU deployment of the model, or for trusted access.` | the same sentence, `error_type=UntrustedOnCPUError` | Operator, untrusted requests only: the model is not on a GPU, and the sandbox shares the model's activations with the runner as GPU memory (`src/ndif/services/ray/sandbox/model.py` `SandboxModelDeployment.run_in_runner`) | Not fatal. The same request fails the same way until the model is deployed on a GPU or the key has the `trusted` tag |
+| `Runtime limit reached: your account gets X min of model runtime every Y min. Try again in N min.` | the same sentence, at WARNING with the user's `email` (`ndif.request`), from the API or a replica. `POST /request` also logs `api request rejected: 429` (`ndif.api`) | User: their requests ran longer than the [runtime limit](../concepts/auth-and-limits.md#runtime-limit) allows. Operator: the limit is the Redis key `runtime_limit`, and the `unlimited` tag exempts a key | Not fatal. Retry after `N` minutes |
 | `Your job exceeded the execution timeout of {n}s.` | `model execution timed out`, `error_type=timeout` | Usually user. Only emitted when `NDIF_DEFAULT_EXECUTION_TIMEOUT_SECONDS` or a per-model `execution_timeout_seconds` is set — there is no default | Not fatal. The interrupt lands at a bytecode boundary and cannot preempt a running CUDA kernel; the sandboxed path also stops the runner process first |
 | `Your job was cancelled or preempted by the server.` | `model execution cancelled`, `error_type=cancelled` | Operator: `ndif kill` of an executing request; the actor sends it after `Request cancelled by operator.` A HOT→WARM demotion (`BaseModelDeployment.to_cache`) re-queues instead (`src/ndif/services/ray/deployments/modeling/base.py` `BaseModelDeployment.run`) | Re-submit |
 | `Request cancelled by operator.` (a blocking client shows this first `ERROR` with an empty description) | `ndif kill` prints `✓ Request <id> cancelled while executing.` for an executing request | Operator: `ndif kill`. A queued request is removed and errored. An executing one is errored, then cancelled on the actor, which follows with the sentence above once it has stopped the block — see [Killed jobs](../runbooks/trace-a-users-failed-job.md#killed-jobs) (`src/ndif/services/ray/queue/dispatcher.py` `Dispatcher.kill`) | Re-submit |
@@ -98,14 +103,22 @@ The request was accepted and something failed later. `RemoteBackend` raises
 | ``Could not deploy this model. This model runs code from its own repository (trust_remote_code=True), and deploying such a model needs an API key with the `trust_remote_code` or `trusted` tag. Ask an NDIF admin to deploy it, or to grant your key the tag.`` | the same (`ndif.queue.processor`), stage `PROVISIONING` | The model key carries `trust_remote_code`, nothing is running, and no queued request's API key has the tag (`Processor.start`; [Auth and Limits](../concepts/auth-and-limits.md#trust_remote_code)). Every queued request for that key gets it | Not by retrying: an admin deploys it (`ndif deploy --trust-remote-code`, or the dashboard) or grants the key the `trust_remote_code` tag — [Enable auth](../runbooks/enable-auth.md) |
 | A traceback ending in greenlet/threading frames: `ValueError: Cannot switch to a different thread` or `… parent cannot be on a different thread` | `model execution errored` | Server: new work was dispatched to a replica whose killed block is still running | Restart the replica ([Debug a stuck request](../runbooks/debug-a-stuck-request.md#step-8--unstick-it)), then retry |
 
-### The two fatal CUDA errors
+### The fatal CUDA errors
 
-`format_error` flags two messages as fatal (`src/ndif/services/ray/deployments/modeling/base.py`
-`_UNRECOVERABLE_CUDA_ERRORS`): `device-side assert triggered` and
-`an illegal memory access was encountered`. They poison the process's CUDA context,
-so `run()` restarts the actor (`BaseModelDeployment.restart`) and Ray brings it back
-with a reload. The triggering user still gets their traceback; every other user of
-that model waits out a load cycle.
+`format_error` flags five messages as fatal (`src/ndif/services/ray/deployments/modeling/base.py`
+`_UNRECOVERABLE_CUDA_ERRORS`): `device-side assert triggered`,
+`an illegal memory access was encountered`, `unspecified launch failure`,
+`uncorrectable ECC error encountered` and `unrecognized error code`. They poison
+the process's CUDA context, so `run()` restarts the actor
+(`BaseModelDeployment.restart`) and Ray brings it back with a reload. The
+triggering user still gets their traceback; every other user of that model waits
+out a load cycle.
+
+The last two are a hardware fault, not a user's mistake: the GPU reported a
+memory error it could not correct (`Xid 48` in the node's kernel log), and the
+driver ended the CUDA context of the processes on that card. The replica comes
+back on the same card. If it faults again, the card needs a reset by whoever
+runs the node.
 
 ## No error text at all
 
@@ -153,11 +166,11 @@ there means "nothing recorded yet", and the client treats it as still running.
 
 | Exception | Raised by | Meaning |
 |---|---|---|
-| `RunnerError` | `src/ndif/services/ray/sandbox/driver.py` `SandboxDriver.pump` | The user's block raised in the runner. Carries the runner-formatted traceback text and `cause_type`; `SandboxHost.format_error` returns it verbatim, non-fatal. Always user code |
-| `ProtocolError` | `src/ndif/services/ray/sandbox/link.py` `Link.receive` | The host and the runner fell out of step: a message arrived that the receiver was not waiting for. The text names both. A fault in the sandbox, not in user code |
+| `RunnerError` | `src/ndif/services/ray/sandbox/driver.py` `SandboxDriver.pump` | The user's block raised in the runner. Carries the runner-formatted traceback text and `cause_type`; `SandboxModelDeployment.format_error` returns it verbatim, non-fatal. Always user code |
+| `ProtocolError` | `src/ndif/services/ray/sandbox/wire.py` `Link.receive` | The host and the runner fell out of step: a message arrived that the receiver was not waiting for. The text names both. A fault in the sandbox, not in user code |
 | `CachedActorError` | `src/ndif/services/ray/deployments/modeling/base.py` `BaseModelDeployment.run` | The actor is WARM, or was demoted mid-run. Raised outside the user-error path on purpose so the queue re-queues |
 | `asyncio.CancelledError` | `src/ndif/services/ray/queue/replica.py` `Replica.dispatch` | A worker task cancelled by a purge; answered with the eviction sentence above, then re-raised |
-| `ConnectionError: connection closed before message complete` | `src/ndif/services/ray/sandbox/protocol.py` `recvn` | The runner died, or was stopped. Expected during a timeout or cancel (`SandboxModelDeployment.interrupt` stops it to unblock the host); a real crash otherwise |
+| `ConnectionError: connection closed before message complete` | `src/ndif/services/ray/sandbox/wire.py` `recvn` | The runner died, or was stopped. Expected during a timeout or cancel (`SandboxModelDeployment.interrupt` stops it to unblock the host); a real crash otherwise |
 | `RuntimeError: runner process exited before its socket was ready` | `src/ndif/services/ray/sandbox/host.py` `wait_for` | The runner, or the pool's template, crashed before it bound its socket: at import, or a forked runner starting CUDA. Its stderr is already in the actor's log |
 | `TimeoutError: timed out waiting for the runner socket` | `wait_for` | The socket did not accept in time: 30 s for a runner `spawn` starts, 60 s for one `Template.fork` forks, 300 s for the template. A very slow import, a Hub that rate-limits the meta model's build, or a full `/tmp` |
 | `torch.cuda.OutOfMemoryError` at load | `BaseModelDeployment.load_from_disk` | Sizing: the estimate was too small, or the GPU was not actually free. Reaches users as `Error starting model.` — [Model OOM on deploy](../runbooks/model-oom-on-deploy.md) |
