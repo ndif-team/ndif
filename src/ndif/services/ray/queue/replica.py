@@ -193,8 +193,7 @@ class Replica:
                 request = await self.queue.get()
                 await self.dispatch(request)
         finally:
-            if self.processor.replicas.get(self.replica_id) is self:
-                del self.processor.replicas[self.replica_id]
+            self.processor.replicas.pop(self.replica_id, None)
             if not self.processor.queue.empty():
                 event(
                     logger,

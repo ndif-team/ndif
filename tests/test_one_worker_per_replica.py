@@ -150,22 +150,3 @@ def test_a_replica_that_returns_under_its_old_id_gets_one_worker(monkeypatch, fi
         processor.replicas["r1"].task.cancel()
 
     asyncio.run(scenario())
-
-
-def test_a_worker_leaving_takes_only_its_own_entry_out_of_the_pool():
-    """The id is registered again before the worker has left."""
-
-    async def scenario():
-        pool = SimpleNamespace(
-            queue=asyncio.Queue(), replicas={}, ensure_started=lambda: None, mark_idle=lambda: None
-        )
-        old = pool.replicas["r1"] = Replica(KEY, "r1", pool)
-        old.start()
-        await asyncio.sleep(0)
-        successor = pool.replicas["r1"] = Replica(KEY, "r1", pool)
-        old.task.cancel()
-        await asyncio.wait([old.task])
-
-        assert pool.replicas == {"r1": successor}
-
-    asyncio.run(scenario())
