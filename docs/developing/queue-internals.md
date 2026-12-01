@@ -190,13 +190,19 @@ autoscaling is the only relief and it caps at `autoscaling_max_replicas`.
 ### start
 
 `Processor.start` asks the controller for the model's current replicas
-(`get_deployment`). If any exist it adopts **all** of them as `Replica` objects;
-otherwise `Replica.provision()` deploys exactly one — unless the key carries
-`trust_remote_code` and no queued request has `request.trust_remote_code`, which
+(`get_deployment`). If any exist it adopts as `Replica` objects the ones the pool
+does not hold yet; otherwise `Replica.provision()` deploys exactly one — unless
+the key carries `trust_remote_code` and no queued request has
+`request.trust_remote_code`, which
 raises `DeploymentError` ([API Service](api-service.md#who-may-deploy-a-trust_remote_code-key)). Either way it goes
-`DEPLOYING`, then for each replica: `await replica.wait()`, `replica.start()`,
-status `READY`. `reply()` fires after each phase transition so queued clients
-see `PROVISIONING` / `DEPLOYING` / `QUEUED` in order.
+`DEPLOYING`, then for each replica in the pool: `await replica.wait()`,
+`replica.start()` if `start` registered it, status `READY`. `reply()` fires
+after each phase transition so queued clients see `PROVISIONING` / `DEPLOYING` /
+`QUEUED` in order.
+
+The pool can hold a replica `start` did not register: a scale-up that was out
+when the pool emptied registers the one the controller hands it, and
+`Replica.deploy` starts that one.
 
 On any exception the phase-appropriate message is logged with a traceback
 and — if the Processor never reached READY — passed to `purge()`, which errors
@@ -241,6 +247,12 @@ transient error can't kill the task.
 the pool *before* starting its worker so it counts against the cap while coming
 up, then waits for readiness. That `await` blocks the autoscaling loop for the
 whole model load, which the backoff that follows absorbs anyway.
+
+The controller brings a parked (WARM) replica back under the id it had, so the
+replica it hands a scale-up can be one the pool already holds: its worker has
+not noticed the eviction yet, or a `start` adopted it while the call was out.
+`Replica.deploy` then returns the pool's replica and starts nothing. A second
+worker on one replica runs two requests on the actor at once.
 
 There is no scale-*down* here. Shrinking is eviction, driven by the controller
 (see [Controller Internals](controller-internals.md)), and reaches the queue via
@@ -306,8 +318,9 @@ created, before `deploy` returns, and stays registered through restarts, so a
 failed lookup means the replica is gone. **There is no timeout on this loop.**
 
 `Replica.worker` loops `while not self.dropped`, awaiting `self.queue.get()` and
-dispatching. Its `finally` — which runs even under cancellation — pops this
-replica from `processor.replicas` and then either calls `ensure_started()`
+dispatching. Its `finally` — which runs even under cancellation — takes this
+replica out of `processor.replicas`, if the entry under its id is still this
+object, and then either calls `ensure_started()`
 (queue non-empty: re-provision) or `mark_idle()` (queue empty: back to
 `UNINITIALIZED`).
 
