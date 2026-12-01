@@ -86,7 +86,7 @@ The request was accepted and something failed later. `RemoteBackend` raises
 
 | Text the user sees | What the server logs say | Whose fault | Fatal? Retry? |
 |---|---|---|---|
-| A traceback through the user's own lines | `model execution errored` (`ndif.modeling`); `error_type` is the exception's class — on the sandboxed path the terminal exception carried by `RunnerError`, not the wrapper | User | Not fatal. Retry is pointless until the code changes. Two CUDA messages are the exception — [below](#the-two-fatal-cuda-errors) |
+| A traceback through the user's own lines | `model execution errored` (`ndif.modeling`); `error_type` is the exception's class — on the sandboxed path the terminal exception carried by `RunnerError`, not the wrapper | User | Not fatal. Retry is pointless until the code changes. Five CUDA messages are the exception — [below](#the-fatal-cuda-errors) |
 | `OutOfOrderError: '<location>' was requested but the model already ran past it` | as above | User: a block accessed modules out of forward-pass order | Not fatal |
 | `ValueError: A barrier was never reached by every block it waits for; check the count it was created with` | as above | User: a `tracer.barrier(n)` whose `n` exceeds the blocks that call it | Not fatal |
 | `Your request payload could not be read (<Type>: <detail>). It may be truncated or corrupted in transit, …` | the same sentence | User or network: truncated, corrupted, or compressed differently than `compress` declared. A `ModuleNotFoundError` in `<detail>` means the block references a package the server lacks; an `AttributeError`/`UnpicklingError` on a class means mismatched nnsight versions | Not fatal. Re-send once; if it repeats, compare versions |
@@ -103,14 +103,22 @@ The request was accepted and something failed later. `RemoteBackend` raises
 | ``Could not deploy this model. This model runs code from its own repository (trust_remote_code=True), and deploying such a model needs an API key with the `trust_remote_code` or `trusted` tag. Ask an NDIF admin to deploy it, or to grant your key the tag.`` | the same (`ndif.queue.processor`), stage `PROVISIONING` | The model key carries `trust_remote_code`, nothing is running, and no queued request's API key has the tag (`Processor.start`; [Auth and Limits](../concepts/auth-and-limits.md#trust_remote_code)). Every queued request for that key gets it | Not by retrying: an admin deploys it (`ndif deploy --trust-remote-code`, or the dashboard) or grants the key the `trust_remote_code` tag — [Enable auth](../runbooks/enable-auth.md) |
 | A traceback ending in greenlet/threading frames: `ValueError: Cannot switch to a different thread` or `… parent cannot be on a different thread` | `model execution errored` | Server: new work was dispatched to a replica whose killed block is still running | Restart the replica ([Debug a stuck request](../runbooks/debug-a-stuck-request.md#step-8--unstick-it)), then retry |
 
-### The two fatal CUDA errors
+### The fatal CUDA errors
 
-`format_error` flags two messages as fatal (`src/ndif/services/ray/deployments/modeling/base.py`
-`_UNRECOVERABLE_CUDA_ERRORS`): `device-side assert triggered` and
-`an illegal memory access was encountered`. They poison the process's CUDA context,
-so `run()` restarts the actor (`BaseModelDeployment.restart`) and Ray brings it back
-with a reload. The triggering user still gets their traceback; every other user of
-that model waits out a load cycle.
+`format_error` flags five messages as fatal (`src/ndif/services/ray/deployments/modeling/base.py`
+`_UNRECOVERABLE_CUDA_ERRORS`): `device-side assert triggered`,
+`an illegal memory access was encountered`, `unspecified launch failure`,
+`uncorrectable ECC error encountered` and `unrecognized error code`. They poison
+the process's CUDA context, so `run()` restarts the actor
+(`BaseModelDeployment.restart`) and Ray brings it back with a reload. The
+triggering user still gets their traceback; every other user of that model waits
+out a load cycle.
+
+The last two are a hardware fault, not a user's mistake: the GPU reported a
+memory error it could not correct (`Xid 48` in the node's kernel log), and the
+driver ended the CUDA context of the processes on that card. The replica comes
+back on the same card. If it faults again, the card needs a reset by whoever
+runs the node.
 
 ## No error text at all
 
