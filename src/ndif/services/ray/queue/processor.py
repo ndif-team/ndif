@@ -157,7 +157,7 @@ class Processor:
     async def start(self) -> None:
         """Bring the pool up: discover or deploy, wait ready, spawn workers.
 
-        Queries the controller: if it already lists replicas, adopt all of them;
+        Queries the controller: if it already lists replicas, adopt the new ones;
         otherwise deploy a fresh one. Each is registered, waited on, and given a
         worker. On any failure the phase-specific ``error_message`` is logged
         with a traceback and passed to ``purge`` — which errors the queued users
@@ -172,10 +172,15 @@ class Processor:
                 self.model_key
             )
 
+            registered = []
             if response.replicas:
                 for state in response.replicas:
+                    # A scale-up that was out can have registered it, and starts it.
+                    if state.replica_id in self.replicas:
+                        continue
                     replica = Replica(self.model_key, state.replica_id, self)
                     self.replicas[replica.replica_id] = replica
+                    registered.append(replica)
                 self.status = ProcessorStatus.DEPLOYING
             else:
                 error_message = (
@@ -197,6 +202,7 @@ class Processor:
                     )
                 replica = await Replica.provision(self.model_key, self)
                 self.replicas[replica.replica_id] = replica
+                registered.append(replica)
                 self.status = ProcessorStatus.DEPLOYING
 
             error_message = (
@@ -207,7 +213,8 @@ class Processor:
 
             for replica in list(self.replicas.values()):
                 await replica.wait()
-                replica.start()
+                if replica in registered:
+                    replica.start()
                 self.status = ProcessorStatus.READY
             await self.reply()
 

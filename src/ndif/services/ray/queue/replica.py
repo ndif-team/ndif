@@ -140,6 +140,10 @@ class Replica:
         failure it de-registers before propagating.
         """
         replica = await cls.provision(model_key, processor)
+        # A parked replica comes back under the id it had, so the pool may
+        # already hold it. One worker per replica.
+        if replica.replica_id in processor.replicas:
+            return processor.replicas[replica.replica_id]
         processor.replicas[replica.replica_id] = replica
         try:
             await replica.wait()
