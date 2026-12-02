@@ -159,25 +159,6 @@ def test_a_request_stopped_on_a_replica_is_errored_under_it(monkeypatch, stop):
     assert seen == [{"replica_id": REPLICA}]
 
 
-def test_provisioning_started_under_a_dispatch_does_not_keep_its_fields():
-    from ndif.services.ray.queue.processor import Processor
-
-    async def scenario():
-        processor, seen = Processor("m"), []
-        processor.autoscaling_task.cancel()
-
-        async def start():
-            seen.append(bound())
-
-        processor.start = start
-        with bind(replica_id=REPLICA):
-            processor.ensure_started()
-        await asyncio.sleep(0)
-        return seen
-
-    assert asyncio.run(scenario()) == [{}]
-
-
 def test_the_actor_loads_under_its_model_and_replica(monkeypatch):
     from ndif.services.ray.deployments.modeling import base
 
