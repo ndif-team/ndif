@@ -9,7 +9,7 @@ from nnsight.schema.request import RequestModel
 from pydantic import Field
 
 from ..errors import ArchitectureMismatchError, PayloadError
-from ..telemetry import event
+from ..telemetry import bind, event
 from .response import BackendResponseModel, Status
 
 # A pickled response (one carrying the result blob) is stored under its own
@@ -51,7 +51,6 @@ class BackendRequestModel(RequestModel):
     head. The request's ingress time isn't a separate field — it's the initial
     ``last_status_time`` (seeded at RECEIVED), and per-stage latency is recovered
     from the ``status_time`` metric rather than threaded through here.
-    ``replica_id`` is the replica ``Replica.dispatch`` last sent it to.
     """
 
     id: str = Field(default_factory=lambda: uuid4().hex)
@@ -69,7 +68,6 @@ class BackendRequestModel(RequestModel):
 
     payload: Optional[bytes] = None
     enqueued_at: Optional[float] = None
-    replica_id: Optional[str] = None
 
     # Status-timing state, carried with the request (including across the Ray
     # boundary via pickling) so ``respond`` can record how long the request
@@ -78,6 +76,16 @@ class BackendRequestModel(RequestModel):
     # seeded at ingress (RECEIVED), so it doubles as the request's received time.
     last_status: Optional[Status] = None
     last_status_time: Optional[float] = None
+
+    @property
+    def identity(self) -> dict:
+        """What names this request in telemetry; see ``telemetry.bind``."""
+        return {
+            "model_key": self.model_key,
+            "request_id": self.id,
+            "api_key": self.api_key,
+            "email": self.email,
+        }
 
     @property
     def trusted(self) -> bool:
@@ -164,35 +172,22 @@ class BackendRequestModel(RequestModel):
         self.last_status = status
         self.last_status_time = now
 
-        # Absent on a request pickled by an API from before the field.
-        replica_id = getattr(self, "replica_id", None)
-
         prev_stage_ms = None
-        if previous_status is not None and previous_time is not None:
-            prev_stage_ms = round((now - previous_time) * 1000, 2)
-            RequestStatusTimeMetric.update(
-                model_key=self.model_key,
-                request_id=self.id,
-                api_key=self.api_key,
-                email=self.email,
-                replica_id=replica_id,
-                status=previous_status.value,
-                duration_ms=prev_stage_ms,
-            )
+        with bind(**self.identity):
+            if previous_status is not None and previous_time is not None:
+                prev_stage_ms = round((now - previous_time) * 1000, 2)
+                RequestStatusTimeMetric.update(
+                    status=previous_status.value, duration_ms=prev_stage_ms
+                )
 
-        event(
-            logger,
-            description or f"status: {status.value.lower()}",
-            level=logging.WARNING if status == Status.ERROR else logging.INFO,
-            model_key=self.model_key,
-            replica_id=replica_id,
-            request_id=self.id,
-            api_key=self.api_key,
-            email=self.email,
-            stage=status.value.lower(),
-            prev_stage=previous_status.value.lower() if previous_status else None,
-            prev_stage_ms=prev_stage_ms,
-        )
+            event(
+                logger,
+                description or f"status: {status.value.lower()}",
+                level=logging.WARNING if status == Status.ERROR else logging.INFO,
+                stage=status.value.lower(),
+                prev_stage=previous_status.value.lower() if previous_status else None,
+                prev_stage_ms=prev_stage_ms,
+            )
 
     def respond(
         self,

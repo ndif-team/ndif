@@ -5,11 +5,11 @@ Each class is a thin, self-documenting wrapper over
 InfluxDB *measurement* name and decides the tag/field split for that metric.
 Call sites just do e.g.::
 
-    ExecutionTimeMetric.update(
-        model_key=..., api_key=..., request_id=..., exec_ms=..., status="completed",
-    )
+    ExecutionTimeMetric.update(exec_ms=..., status="completed")
 
-and the point is enqueued (non-blocking, fail-open). If Influx is disabled or
+and the point is enqueued (non-blocking, fail-open), carrying the fields bound
+around the call (``telemetry.bind``): ``model_key`` / ``api_key`` / ``email`` as
+tags, the rest as fields. If Influx is disabled or
 unreachable the call is a silent no-op — metrics are best-effort telemetry.
 
 **Tags vs. fields.** Tags are indexed and meant for the dimensions you group
@@ -40,6 +40,7 @@ conflicts with the existing series.
 from typing import Dict, Optional, Tuple
 
 from .providers.influx import InfluxProvider
+from .telemetry import bound
 
 
 class Metric:
@@ -55,7 +56,10 @@ class Metric:
         tags: Dict[str, object],
         fields: Dict[str, object],
     ) -> None:
-        InfluxProvider.write(cls.measurement, tags, fields)
+        context = dict(bound())
+        indexed = ("model_key", "api_key", "email")
+        tags = {**{k: context.pop(k) for k in indexed if k in context}, **tags}
+        InfluxProvider.write(cls.measurement, tags, {**context, **fields})
 
 
 class ModelLoadTimeMetric(Metric):
@@ -71,19 +75,13 @@ class ModelLoadTimeMetric(Metric):
     def update(
         cls,
         *,
-        model_key: str,
         duration_ms: float,
         load_type: str = "initial",
         num_gpus: Optional[int] = None,
-        replica_id: Optional[str] = None,
     ) -> None:
         cls._emit(
-            tags={"model_key": model_key, "load_type": load_type},
-            fields={
-                "replica_id": replica_id,
-                "duration_ms": float(duration_ms),
-                "num_gpus": num_gpus,
-            },
+            tags={"load_type": load_type},
+            fields={"duration_ms": float(duration_ms), "num_gpus": num_gpus},
         )
 
 
@@ -102,27 +100,11 @@ class GPUMemMetric(Metric):
     measurement = "gpu_mem"
 
     @classmethod
-    def update(
-        cls,
-        *,
-        model_key: str,
-        request_id: str,
-        per_device: Dict[int, Tuple[int, int]],
-        api_key: Optional[str] = None,
-        email: Optional[str] = None,
-        replica_id: Optional[str] = None,
-    ) -> None:
+    def update(cls, *, per_device: Dict[int, Tuple[int, int]]) -> None:
         for gpu_index, (baseline_bytes, peak_bytes) in per_device.items():
             cls._emit(
-                tags={
-                    "model_key": model_key,
-                    "api_key": api_key,
-                    "email": email,
-                    "gpu_index": gpu_index,
-                },
+                tags={"gpu_index": gpu_index},
                 fields={
-                    "request_id": request_id,
-                    "replica_id": replica_id,
                     "baseline_bytes": int(baseline_bytes),
                     "peak_bytes": int(peak_bytes),
                     "extra_bytes": int(peak_bytes - baseline_bytes),
@@ -146,19 +128,14 @@ class RequestSizeMetric(Metric):
     def update(
         cls,
         *,
-        model_key: str,
-        request_id: str,
         payload_bytes: int,
-        api_key: Optional[str] = None,
-        email: Optional[str] = None,
         session_id: Optional[str] = None,
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
     ) -> None:
         cls._emit(
-            tags={"model_key": model_key, "api_key": api_key, "email": email},
+            tags={},
             fields={
-                "request_id": request_id,
                 "session_id": session_id,
                 "ip_address": ip_address,
                 "user_agent": user_agent,
@@ -173,22 +150,10 @@ class RequestResponseSizeMetric(Metric):
     measurement = "response_size"
 
     @classmethod
-    def update(
-        cls,
-        *,
-        model_key: str,
-        request_id: str,
-        response_bytes: int,
-        compressed: bool = False,
-        api_key: Optional[str] = None,
-        email: Optional[str] = None,
-        replica_id: Optional[str] = None,
-    ) -> None:
+    def update(cls, *, response_bytes: int, compressed: bool = False) -> None:
         cls._emit(
-            tags={"model_key": model_key, "api_key": api_key, "email": email},
+            tags={},
             fields={
-                "request_id": request_id,
-                "replica_id": replica_id,
                 "response_bytes": int(response_bytes),
                 "compressed": bool(compressed),
             },
@@ -218,26 +183,14 @@ class ExecutionTimeMetric(Metric):
     def update(
         cls,
         *,
-        model_key: str,
-        request_id: str,
         status: str = "completed",
         exec_ms: Optional[float] = None,
         deserialize_ms: Optional[float] = None,
         upload_ms: Optional[float] = None,
-        api_key: Optional[str] = None,
-        email: Optional[str] = None,
-        replica_id: Optional[str] = None,
     ) -> None:
         cls._emit(
-            tags={
-                "model_key": model_key,
-                "api_key": api_key,
-                "email": email,
-                "status": status,
-            },
+            tags={"status": status},
             fields={
-                "request_id": request_id,
-                "replica_id": replica_id,
                 "exec_ms": None if exec_ms is None else float(exec_ms),
                 "deserialize_ms": (
                     None if deserialize_ms is None else float(deserialize_ms)
@@ -264,29 +217,10 @@ class RequestStatusTimeMetric(Metric):
     measurement = "status_time"
 
     @classmethod
-    def update(
-        cls,
-        *,
-        model_key: str,
-        request_id: str,
-        status: str,
-        duration_ms: float,
-        api_key: Optional[str] = None,
-        email: Optional[str] = None,
-        replica_id: Optional[str] = None,
-    ) -> None:
+    def update(cls, *, status: str, duration_ms: float) -> None:
         cls._emit(
-            tags={
-                "model_key": model_key,
-                "api_key": api_key,
-                "email": email,
-                "status": status,
-            },
-            fields={
-                "request_id": request_id,
-                "replica_id": replica_id,
-                "duration_ms": float(duration_ms),
-            },
+            tags={"status": status},
+            fields={"duration_ms": float(duration_ms)},
         )
 
 

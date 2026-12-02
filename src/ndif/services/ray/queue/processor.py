@@ -21,6 +21,7 @@ re-used (re-provisioned) on the next request.
 """
 
 import asyncio
+import contextvars
 import logging
 import time
 from enum import Enum
@@ -105,10 +106,7 @@ class Processor:
         event(
             logger,
             "request enqueued",
-            model_key=self.model_key,
-            request_id=request.id,
-            api_key=request.api_key,
-            email=request.email,
+            **request.identity,
             stage="queued",
             queue_size=self.queue.qsize(),
             replicas=len(self.replicas),
@@ -142,7 +140,8 @@ class Processor:
         if self.status in (ProcessorStatus.PROVISIONING, ProcessorStatus.DEPLOYING):
             return
         self.status = ProcessorStatus.PROVISIONING
-        asyncio.create_task(self.start())
+        # Not under the telemetry bound around the caller, a replica's dispatch.
+        asyncio.create_task(self.start(), context=contextvars.Context())
 
     def mark_idle(self) -> None:
         """Drop back to UNINITIALIZED once the pool has drained to nothing.
