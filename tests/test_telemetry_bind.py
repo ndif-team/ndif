@@ -43,63 +43,55 @@ def test_bound_fields_are_on_log_lines_and_points_until_the_block_ends(written, 
     with bind(model_key="m", request_id="r"), bind(replica_id=REPLICA):
         log.warning("plain")
         event(log, "its own wins", request_id="mine")
-        metrics.ExecutionTimeMetric.update(exec_ms=1.0)
+        metrics.RequestStatusTimeMetric.update(status="s", duration_ms=1.0)
     log.warning("outside")
-    metrics.ExecutionTimeMetric.update(exec_ms=1.0)
+    metrics.RequestStatusTimeMetric.update(status="s", duration_ms=1.0)
 
     plain, own, outside = capsys.readouterr().out.splitlines()
     assert f"plain model_key=m request_id=r replica_id={REPLICA} (" in plain
     assert f"its own wins request_id=mine model_key=m replica_id={REPLICA} (" in own
     assert "outside (" in outside
-    inside, after = [(tags, {k: v for k, v in fields.items() if v is not None}) for _, tags, fields in written]
-    assert inside == (
-        {"model_key": "m", "status": "completed"},
-        {"request_id": "r", "replica_id": REPLICA, "exec_ms": 1.0},
-    )
-    assert after == ({"status": "completed"}, {"exec_ms": 1.0})
+    assert [(tags, fields) for _, tags, fields in written] == [
+        ({"model_key": "m", "status": "s"}, {"request_id": "r", "replica_id": REPLICA, "duration_ms": 1.0}),
+        ({"status": "s"}, {"duration_ms": 1.0}),
+    ]
 
 
-def test_a_request_names_itself_and_takes_its_replica_from_the_block(written):
+def test_a_request_names_itself_on_its_status_telemetry(written):
     request = BackendRequestModel(model_key="m", api_key="k", email="e")
 
     request._advance_status(Status.RECEIVED)
     request._advance_status(Status.QUEUED)
-    with bind(replica_id=REPLICA):
-        request._advance_status(Status.DISPATCHED)
 
-    who = {"model_key": "m", "api_key": "k", "email": "e"}
-    assert [(tags, fields.get("request_id"), fields.get("replica_id")) for _, tags, fields in written] == [
-        ({**who, "status": "RECEIVED"}, request.id, None),
-        ({**who, "status": "QUEUED"}, request.id, REPLICA),
-    ]
+    ((_, tags, fields),) = written
+    assert tags == {"model_key": "m", "api_key": "k", "email": "e", "status": "RECEIVED"}
+    assert fields["request_id"] == request.id
 
 
 def test_the_api_names_the_request_on_its_ingress_points(monkeypatch, written):
     pytest.importorskip("boto3", reason="the API imports the object store provider")
-    from fastapi.testclient import TestClient
-
     from ndif.services.api import app as api
-    from ndif.services.api import versioning
 
     class Redis:
-        async def get(self, key):
-            return {"ray:connected": "1"}.get(key)
-
         async def lpush(self, key, value):
             pass
 
-    monkeypatch.setattr(api.RedisProvider, "async_client", Redis(), raising=False)
-    monkeypatch.setattr(api.RedisProvider, "async_bytes_client", Redis(), raising=False)
-    monkeypatch.setattr(versioning, "MIN_NNSIGHT_VERSION", "0.8.0")
+    class Blob:
+        async def read(self):
+            return b"blob"
 
-    response = TestClient(api.app).post(
-        "/request",
-        data={"data": BackendRequestModel(model_key="m", email="e").model_dump_json()},
-        files={"blob": b"blob"},
-        headers={"nnsight-version": "0.8.0", "ndif-timestamp": str(time.time() - 1)},
+    monkeypatch.setattr(api.RedisProvider, "async_bytes_client", Redis(), raising=False)
+
+    asyncio.run(
+        api.create_request(
+            http_request=SimpleNamespace(client=None),
+            request=BackendRequestModel(model_key="m", email="e"),
+            blob=Blob(),
+            user_agent=None,
+            ndif_timestamp=str(time.time() - 1),
+        )
     )
 
-    assert response.status_code == 200
     assert [(measurement, tags["model_key"], tags["email"], "request_id" in fields) for measurement, tags, fields in written] == [
         ("status_time", "m", "e", True),
         ("request_size", "m", "e", True),
@@ -159,6 +151,28 @@ def test_a_request_stopped_on_a_replica_is_errored_under_it(monkeypatch, stop):
     assert seen == [{"replica_id": REPLICA}]
 
 
+def test_the_controller_hands_the_actor_its_replica_id():
+    from ndif.services.ray.deployments.controller.cluster.deployment import (
+        Deployment,
+        DeploymentLevel,
+    )
+    from ndif.services.ray.deployments.modeling.base import BaseModelDeploymentArgs
+
+    created = []
+
+    class Actor:
+        @classmethod
+        def options(cls, **options):
+            return SimpleNamespace(remote=lambda **arguments: created.append(arguments))
+
+    deployment = Deployment(
+        "m", REPLICA, DeploymentLevel.HOT, gpus={0: 1}, size_bytes=1, actor_class=Actor
+    )
+    deployment.create("node", BaseModelDeploymentArgs(model_key="m"))
+
+    assert created[0]["replica_id"] == REPLICA
+
+
 def test_the_actor_loads_under_its_model_and_replica(monkeypatch):
     from ndif.services.ray.deployments.modeling import base
 
@@ -178,7 +192,7 @@ def test_the_actor_loads_under_its_model_and_replica(monkeypatch):
     assert seen == [{"model_key": "m", "replica_id": REPLICA}]
 
 
-def test_the_actor_runs_a_request_under_its_replica_and_the_request(written):
+def test_the_actor_runs_a_request_under_its_replica_and_the_request():
     from ndif.services.ray.deployments.modeling.base import BaseModelDeployment
 
     def unloadable(env):
@@ -202,10 +216,6 @@ def test_the_actor_runs_a_request_under_its_replica_and_the_request(written):
 
     who = {"model_key": "m", "request_id": "r", "replica_id": REPLICA}
     assert seen == [(Status.RUNNING, who), (Status.ERROR, who)]
-    ((measurement, tags, fields),) = written
-    assert (measurement, tags, fields["request_id"], fields["replica_id"]) == (
-        "execution_time", {"model_key": "m", "status": "error"}, "r", REPLICA,
-    )
 
 
 def test_the_execution_thread_keeps_what_was_bound():

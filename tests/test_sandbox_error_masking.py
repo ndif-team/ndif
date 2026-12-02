@@ -182,8 +182,6 @@ class TestReportWiring:
     otherwise never needs, so these two skip where ray isn't installed."""
 
     def test_error_type_is_the_cause(self, monkeypatch, caplog):
-        from types import SimpleNamespace
-
         pytest.importorskip("ray")
         from ndif.services.ray.deployments.modeling.base import (
             ExecutionTimeMetric,
@@ -194,12 +192,10 @@ class TestReportWiring:
             ExecutionTimeMetric, "update", classmethod(lambda cls, **kw: None)
         )
         deployment = object.__new__(SandboxModelDeployment)
-        deployment.model_key = "test-model"
-        request = SimpleNamespace(id="r1", api_key="k", email="e@example.com")
         error = RunnerError("Traceback ...", cause_type="OutOfOrderError")
 
         with caplog.at_level(logging.ERROR, logger="ndif.modeling"):
-            deployment.report(request, "error", 1.0, exception=error)
+            deployment.report("error", 1.0, exception=error)
 
         record = next(
             r for r in caplog.records if r.getMessage() == "model execution errored"
@@ -209,8 +205,6 @@ class TestReportWiring:
     def test_a_bare_runner_error_still_names_itself(self, monkeypatch, caplog):
         # An EXCEPTION from an older runner build carries no cause_type; the
         # wrapper's own name is still better than crashing or guessing.
-        from types import SimpleNamespace
-
         pytest.importorskip("ray")
         from ndif.services.ray.deployments.modeling.base import (
             ExecutionTimeMetric,
@@ -221,11 +215,9 @@ class TestReportWiring:
             ExecutionTimeMetric, "update", classmethod(lambda cls, **kw: None)
         )
         deployment = object.__new__(SandboxModelDeployment)
-        deployment.model_key = "test-model"
-        request = SimpleNamespace(id="r1", api_key="k", email="e@example.com")
 
         with caplog.at_level(logging.ERROR, logger="ndif.modeling"):
-            deployment.report(request, "error", 1.0, exception=RunnerError("x"))
+            deployment.report("error", 1.0, exception=RunnerError("x"))
 
         record = next(
             r for r in caplog.records if r.getMessage() == "model execution errored"

@@ -43,9 +43,7 @@ def _clean(fields: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-_bound: contextvars.ContextVar[Dict[str, Any]] = contextvars.ContextVar(
-    "ndif.telemetry", default={}
-)
+_bound = contextvars.ContextVar("ndif.telemetry", default={})
 
 
 @contextmanager

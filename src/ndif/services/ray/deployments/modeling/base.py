@@ -395,7 +395,7 @@ class BaseModelDeployment:
                         # precisely because it was the tidier one for the cluster: it
                         # keeps the weights in CPU RAM for a fast restore, and killed
                         # the request as a side effect.
-                        self.report(request, "preempted", elapsed_ms(exec_started))
+                        self.report("preempted", elapsed_ms(exec_started))
                         raise CachedActorError(
                             f"Model actor {self.model_key} was cached (WARM) "
                             "mid-execution."
@@ -413,7 +413,7 @@ class BaseModelDeployment:
                             elapsed_ms(exec_started),
                         ),
                     )
-                    self.report(request, "cancelled", elapsed_ms(exec_started))
+                    self.report("cancelled", elapsed_ms(exec_started))
                     return
                 else:
                     self.interrupt()
@@ -427,7 +427,7 @@ class BaseModelDeployment:
                             elapsed_ms(exec_started),
                         ),
                     )
-                    self.report(request, "timeout", elapsed_ms(exec_started))
+                    self.report("timeout", elapsed_ms(exec_started))
                     return
 
                 # Attribute this request's extra GPU footprint (peak - baseline).
@@ -458,7 +458,7 @@ class BaseModelDeployment:
                     # to_cache moved the weights to CPU under this request, and the
                     # forward failed on them before the preempting cancel reached
                     # it. The request did nothing wrong: re-queue it, as above.
-                    self.report(request, "preempted", elapsed_ms(exec_started))
+                    self.report("preempted", elapsed_ms(exec_started))
                     raise CachedActorError(
                         f"Model actor {self.model_key} was cached (WARM) mid-execution."
                     ) from exception
@@ -474,7 +474,6 @@ class BaseModelDeployment:
                     ),
                 )
                 self.report(
-                    request,
                     "error",
                     elapsed_ms(exec_started),
                     exception=exception,
@@ -507,7 +506,6 @@ class BaseModelDeployment:
                 meta=request_meta(per_device, self.gpu_mem_bytes_by_id, exec_ms),
             )
             self.report(
-                request,
                 "completed",
                 exec_ms,
                 deserialize_ms=deserialize_ms,
@@ -619,7 +617,6 @@ class BaseModelDeployment:
 
     def report(
         self,
-        request: "BackendRequestModel",
         status: str,
         exec_ms: Optional[float],
         *,

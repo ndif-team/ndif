@@ -7,10 +7,9 @@ Call sites just do e.g.::
 
     ExecutionTimeMetric.update(exec_ms=..., status="completed")
 
-and the point is enqueued (non-blocking, fail-open), carrying the fields bound
-around the call (``telemetry.bind``): ``model_key`` / ``api_key`` / ``email`` as
-tags, the rest as fields. If Influx is disabled or
-unreachable the call is a silent no-op — metrics are best-effort telemetry.
+and the point is enqueued (non-blocking, fail-open) with the fields bound around
+the call (``telemetry.bind``). If Influx is disabled or unreachable the call is a
+silent no-op — metrics are best-effort telemetry.
 
 **Tags vs. fields.** Tags are indexed and meant for the dimensions you group
 by / filter on in Grafana, so they must stay low-cardinality:
@@ -56,10 +55,11 @@ class Metric:
         tags: Dict[str, object],
         fields: Dict[str, object],
     ) -> None:
-        context = dict(bound())
-        indexed = ("model_key", "api_key", "email")
-        tags = {**{k: context.pop(k) for k in indexed if k in context}, **tags}
-        InfluxProvider.write(cls.measurement, tags, {**context, **fields})
+        fields = {**bound(), **fields}
+        tags = {
+            k: fields.pop(k) for k in ("model_key", "api_key", "email") if k in fields
+        } | tags
+        InfluxProvider.write(cls.measurement, tags, fields)
 
 
 class ModelLoadTimeMetric(Metric):
