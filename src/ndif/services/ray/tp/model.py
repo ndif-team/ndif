@@ -56,7 +56,6 @@ from .common import (
     AbortedError,
     load_sharded_model,
     rank_env,
-    seed_ranks,
     visible_devices,
 )
 from .host import ShardError, ShardGroup
@@ -128,7 +127,6 @@ class TPModelDeployment(BaseModelDeployment):
         self.committed = False
         self.rank_zero_raised = False
         self.rank_zero_error: Optional[BaseException] = None
-        self.dispatched = False
         # Whether the shards confirmed they went back to idle after a request
         # that never ran. False means one didn't answer, which is the only
         # version of "didn't run" that costs the replica.
@@ -161,7 +159,6 @@ class TPModelDeployment(BaseModelDeployment):
             gpu_ids=self.tp_gpu_ids,
             dtype=self.dtype_name,
             tp_size=self.tp_size,
-            load_kwargs=self.kwargs,
             gpu_mem_bytes_by_id=self.tp_budgets,
         )
         # The same environment the shards were launched with, for rank 0 —
@@ -173,7 +170,7 @@ class TPModelDeployment(BaseModelDeployment):
         self.group.start()
 
         model = load_sharded_model(
-            self.model_key, self.dtype_name, tp_size=self.tp_size, **self.kwargs
+            self.model_key, self.dtype_name, tp_size=self.tp_size
         )
         self.group.wait_ready()
 
@@ -223,21 +220,14 @@ class TPModelDeployment(BaseModelDeployment):
         # One seed for the whole group, so a sampled generation makes the same
         # choices everywhere. Ranks that disagree here do not merely return
         # different text — they go on to all-reduce activations computed from
-        # different tokens. See common.seed_ranks.
+        # different tokens.
         seed = random.getrandbits(31)
 
         self.committed = False
         self.rank_zero_raised = False
         self.rank_zero_error = None
-        self.dispatched = False
         self.stood_down = True
         try:
-            # Set *before* the call, not after it succeeds: `prepare` sends to
-            # every shard and only then collects, so a payload one shard rejects
-            # leaves the others already parked on a GO. "Did any shard hear about
-            # this request" is the question the stand-down below has to answer,
-            # and it is true from here on.
-            self.dispatched = True
             return self._dispatch(request, seed)
         except BaseException as exception:
             # Recorded for :meth:`_await_shards`, which runs after this returns
@@ -251,7 +241,7 @@ class TPModelDeployment(BaseModelDeployment):
             raise
         finally:
             self.abort.disarm()
-            if self.dispatched and not self.committed:
+            if not self.committed:
                 # The shards built the block and this rank did not go ahead —
                 # it failed to build the same thing, or the request died between
                 # the two. They are waiting on a GO that is never coming, so send
@@ -277,7 +267,7 @@ class TPModelDeployment(BaseModelDeployment):
         gather decisions agree without anything being sent.
         """
         self.group.prepare(request.payload, request.compress, request.env, seed)
-        seed_ranks(seed)
+        torch.manual_seed(seed)
         return super().execute(request)
 
     def commit(self) -> None:

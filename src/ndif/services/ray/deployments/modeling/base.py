@@ -15,12 +15,12 @@ import logging
 import threading
 import time
 import traceback
-from typing import Any, Dict, Optional
+from typing import Dict, Optional
 
 import ray
 import torch
 import zstandard
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 from transformers.integrations.accelerate import _get_device_map
 
 from nnsight.modeling.huggingface import HuggingFaceModel
@@ -75,8 +75,6 @@ class BaseModelDeploymentArgs(BaseModel):
     replica's id as ``replica_id``, before ``create``.
     """
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
     model_key: MODEL_KEY
     replica_id: Optional[REPLICA_ID] = None
     execution_timeout: Optional[float] = None
@@ -106,7 +104,6 @@ class BaseModelDeployment:
         gpu_mem_bytes_by_id: Optional[Dict[int, int]] = None,
         dtype: str = "bfloat16",
         replica_id: Optional[REPLICA_ID] = None,
-        **kwargs: Any,
     ) -> None:
         # Install the telemetry sinks in this actor's worker process (each Ray
         # actor is its own process, so they must be set up here, not on the
@@ -130,9 +127,8 @@ class BaseModelDeployment:
         # a quantization -- and is what user execution autocasts to and what the
         # sandbox runner is told, neither of which cares how the weights are
         # stored.
-        self.dtype_name = dtype or "bfloat16"
+        self.dtype_name = dtype
         self.dtype = resolve_dtype(dtype)
-        self.kwargs = kwargs
         self.model = None
         self.cached = False
 
@@ -210,7 +206,6 @@ class BaseModelDeployment:
             # nnsight's loader as a name for it to build a quantizer config.
             dtype=self.dtype_name,
             **placement,
-            **self.kwargs,
         )
 
         torch.cuda.synchronize()
