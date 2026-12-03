@@ -19,7 +19,6 @@ user's error.
 from __future__ import annotations
 
 import argparse
-import ast
 import socket
 import sys
 import traceback
@@ -48,7 +47,6 @@ def main() -> int:
     parser.add_argument("--model-key", required=True)
     parser.add_argument("--dtype", default="bfloat16")
     parser.add_argument("--tp-size", type=int, required=True)
-    parser.add_argument("--load-kwargs", default="{}")
     parser.add_argument("--mem-bytes", type=int, default=0)
     args = parser.parse_args()
 
@@ -60,7 +58,6 @@ def main() -> int:
     # is not a torch.dtype), the resolved one autocasts. Every rank has to make
     # this split identically or they hold their weights differently.
     dtype = resolve_dtype(args.dtype)
-    load_kwargs = ast.literal_eval(args.load_kwargs)
 
     # This rank's device is visible index LOCAL_RANK — which, because the group
     # shares a CUDA_VISIBLE_DEVICES listing only its assigned cards, is this
@@ -79,7 +76,7 @@ def main() -> int:
 
     try:
         model = load_sharded_model(
-            args.model_key, args.dtype, tp_size=args.tp_size, **load_kwargs
+            args.model_key, args.dtype, tp_size=args.tp_size
         )
         abort = AbortController(model._module, source=False)
     except Exception as exception:

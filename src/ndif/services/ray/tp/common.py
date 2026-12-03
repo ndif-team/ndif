@@ -106,7 +106,7 @@ def rank_env(gpu_ids: List[int], rank: int, master_port: int) -> Dict[str, str]:
 
 
 def load_sharded_model(
-    model_key: str, dtype: Any, tp_size: int = DEFAULT_TP_SIZE, **kwargs: Any
+    model_key: str, dtype: Any, tp_size: int = DEFAULT_TP_SIZE
 ) -> Any:
     """Build this rank's shard of ``model_key``.
 
@@ -125,7 +125,6 @@ def load_sharded_model(
         dispatch=True,
         dtype=dtype,
         distributed_config=DistributedConfig(tp_size=tp_size),
-        **kwargs,
     )
     model._module.requires_grad_(False)
     return model

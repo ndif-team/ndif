@@ -112,7 +112,6 @@ class ShardGroup:
         gpu_ids: List[int],
         dtype: str,
         tp_size: int = DEFAULT_TP_SIZE,
-        load_kwargs: Optional[Dict[str, Any]] = None,
         gpu_mem_bytes_by_id: Optional[Dict[int, int]] = None,
     ) -> None:
         self.model_key = model_key
@@ -120,7 +119,6 @@ class ShardGroup:
         self.gpu_mem_bytes_by_id = gpu_mem_bytes_by_id or {}
         self.dtype = dtype
         self.tp_size = tp_size
-        self.load_kwargs = load_kwargs or {}
         self.master_port = _free_port()
         self.shards: List[Shard] = []
 
@@ -214,7 +212,6 @@ class ShardGroup:
                 "--model-key", self.model_key,
                 "--dtype", self.dtype,
                 "--tp-size", str(self.tp_size),
-                "--load-kwargs", repr(self.load_kwargs),
                 "--mem-bytes", str(budget),
             ],
             env=env,

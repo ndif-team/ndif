@@ -160,7 +160,6 @@ class TPModelDeployment(BaseModelDeployment):
             gpu_ids=self.tp_gpu_ids,
             dtype=self.dtype_name,
             tp_size=self.tp_size,
-            load_kwargs=self.kwargs,
             gpu_mem_bytes_by_id=self.tp_budgets,
         )
         # The same environment the shards were launched with, for rank 0 —
@@ -172,7 +171,7 @@ class TPModelDeployment(BaseModelDeployment):
         self.group.start()
 
         model = load_sharded_model(
-            self.model_key, self.dtype_name, tp_size=self.tp_size, **self.kwargs
+            self.model_key, self.dtype_name, tp_size=self.tp_size
         )
         self.group.wait_ready()
 

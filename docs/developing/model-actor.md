@@ -46,8 +46,7 @@ lifetime="detached", runtime_env=...).remote(**deployment_args.model_dump())`, w
 
 Only these five fields cross the boundary — a constructor parameter that isn't a
 field here can never be set by the controller. `BaseModelDeployment.__init__` binds
-all five by name; anything else lands in `self.kwargs`, forwarded verbatim into
-`from_model_key` at load time. `trust_remote_code` is not an argument: `from_model_key`
+all five by name. `trust_remote_code` is not an argument: `from_model_key`
 reads it off the model key
 ([Models and Deployment](../operating/models-and-deployment.md#trust_remote_code-in-the-model-key)).
 `dtype` is kept twice: `dtype_name` (what the loader is handed — a quantization name
@@ -83,7 +82,7 @@ else:
     placement = {"device_map": "balanced",
                  "max_memory": build_max_memory(self.gpu_mem_bytes_by_id)}
 model = HuggingFaceModel.from_model_key(
-    self.model_key, dispatch=True, dtype=self.dtype_name, **placement, **self.kwargs)
+    self.model_key, dispatch=True, dtype=self.dtype_name, **placement)
 ```
 
 - `set_default_gpu` (`src/ndif/services/ray/deployments/modeling/util.py`) pins the default CUDA device to the first assigned GPU:
