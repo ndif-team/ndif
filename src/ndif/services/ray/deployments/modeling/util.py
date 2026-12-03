@@ -212,18 +212,6 @@ def set_process_limits(gpu_mem_bytes_by_id: Dict[int, int]) -> None:
         )
 
 
-def reset_process_limits(gpu_mem_bytes_by_id: Dict[int, int]) -> None:
-    """Lift this process' per-GPU allocation caps back to the full card.
-
-    Sets each device's per-process memory fraction to ``1.0`` so a cached model
-    isn't held to a stale budget before it is re-dispatched.
-    """
-    import torch
-
-    for gpu_id in gpu_mem_bytes_by_id:
-        torch.cuda.set_per_process_memory_fraction(1.0, gpu_id)
-
-
 def build_max_memory(gpu_mem_bytes_by_id: Dict[int, int]) -> Dict[int, int]:
     """Build accelerate's ``max_memory`` map for the assigned GPUs.
 
@@ -334,10 +322,9 @@ def is_oom(exception: BaseException) -> bool:
     is the fallback, since a block can wrap or re-raise its own way out of a
     nested call and still be the same failure.
 
-    Here rather than beside ``_is_unrecoverable_cuda_error`` in the actor: that
-    one decides whether to restart a replica, this one belongs with the OOM
-    measurement it gates, and keeping it a leaf lets the tests reach it without
-    the actor's dependencies.
+    Here rather than in the actor: it belongs with the OOM measurement it gates,
+    and keeping it a leaf lets the tests reach it without the actor's
+    dependencies.
     """
     import torch
 
@@ -566,6 +553,9 @@ def cpu_pickle_module():
 
     import cloudpickle
     import torch
+
+    # torch.load never checks the CRC32 torch.save computes. Process-global.
+    torch.serialization.set_crc32_options(False)
 
     try:
         # Classes reconstructed *by value* register here as they are unpickled
