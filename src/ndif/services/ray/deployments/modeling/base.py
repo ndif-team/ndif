@@ -500,7 +500,6 @@ class BaseModelDeployment:
             # cleanup cannot collect them and the next request starts with that
             # memory still allocated.
             job = done = pending = None
-            # cleanup's synchronize raises once the CUDA context is broken.
             try:
                 self.cleanup()
             except torch.AcceleratorError:
@@ -708,13 +707,7 @@ class BaseModelDeployment:
         device-side assert poisons the context for every later op). ``max_restarts=-1``
         means Ray brings the replica back and it reloads the model.
         """
-        from .....common.providers.influx import InfluxProvider
-        from .....common.providers.loki import LokiProvider
-
         logger.warning(f"Restarting model actor for {self.model_key}")
-        # ray.kill skips atexit handlers, so send what the sinks still hold first.
-        InfluxProvider.disconnect()
-        LokiProvider.disconnect()
         ray.kill(self.runtime_context.current_actor, no_restart=False)
 
     def cleanup(self) -> None:

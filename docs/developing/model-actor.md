@@ -307,12 +307,10 @@ could not otherwise reach. Then
 `gpu_mem_bytes_by_id`, then `gc.collect` + `empty_cache`. Every card, because a block
 that fails while the model is on a later card leaves that card's kernels queued, and
 freeing their memory under them is an illegal memory access that fails the next
-request. A CUDA error that breaks the process's CUDA context (a device-side assert,
-an illegal memory access, a GPU memory fault) makes every later CUDA call fail, so
-the `synchronize` raises `torch.AcceleratorError` and `finally` calls
-`BaseModelDeployment.restart`: it flushes the telemetry sinks, then
-`ray.kill(current_actor, no_restart=False)`, and `max_restarts=-1` brings the
-replica back.
+request. A CUDA error that breaks the process's CUDA context makes every later CUDA
+call fail, so the `synchronize` raises `torch.AcceleratorError` and `finally` calls
+`BaseModelDeployment.restart`, i.e. `ray.kill(current_actor, no_restart=False)`, and
+`max_restarts=-1` brings the replica back.
 
 `BaseModelDeployment.prepare_result` zstd-compresses (level 1) when
 `request.compress` is set and meters the size. The blob then takes one of two routes
