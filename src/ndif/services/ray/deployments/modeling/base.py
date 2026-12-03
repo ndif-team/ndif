@@ -174,6 +174,10 @@ class BaseModelDeployment:
         self.runtime_context = ray.get_runtime_context()
 
         self.model = self.load_from_disk()
+        # The first request's imports, so the freeze below covers them.
+        from .....common.providers.redis import RedisProvider  # noqa: F401
+        from .....common.schema.request import BackendRequestModel  # noqa: F401
+
         # Move the loaded model's objects (hundreds of thousands) out of the
         # collector's reach so the full gc.collect in cleanup() no longer scans
         # them on every request. Nothing per-request exists yet, so nothing
