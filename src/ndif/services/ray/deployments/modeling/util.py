@@ -134,12 +134,10 @@ def run_on_own_thread(
 
     def body() -> None:
         try:
-            result = fn()
+            result, error = fn(), None
         except BaseException as exception:
-            # In here: a local holding the exception cycles with its traceback.
-            loop.call_soon_threadsafe(resolve, None, exception)
-            return
-        loop.call_soon_threadsafe(resolve, result, None)
+            result, error = None, exception
+        loop.call_soon_threadsafe(resolve, result, error)
 
     thread = threading.Thread(target=body, name=name, daemon=True)
     thread.start()

@@ -373,7 +373,7 @@ class Replica:
 
         Errors the request to its user, then asks the actor to stop it. The
         worker is left alone, so the replica stays in the pool. The actor
-        ignores a cancel that reaches it before the block has begun, so the
+        ignores a cancel that reaches it before its `run` has begun, so the
         cancel is repeated until the dispatch returns. If the actor has not
         stopped the request after a few seconds this stops asking, and the
         replica takes its next request whenever the actor does return.

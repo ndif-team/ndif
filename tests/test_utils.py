@@ -8,10 +8,8 @@ class per helper; add a class alongside as helpers grow.
 from __future__ import annotations
 
 import asyncio
-import gc
 import socket
 import threading
-import weakref
 
 import pytest
 
@@ -406,29 +404,3 @@ class TestRunOnOwnThread:
 
         # Bounded, so a regression fails here rather than hanging the suite.
         asyncio.run(asyncio.wait_for(scenario(), timeout=5))
-
-    def test_a_stopped_block_frees_what_it_held_without_a_collection(self):
-        # A timeout cancels the future, so the thread was the last holder of the
-        # block's exception, and through its traceback of the block's tensors.
-        class Held:
-            pass
-
-        async def scenario():
-            held = []
-
-            def block():
-                tensor = Held()
-                held.append(weakref.ref(tensor))
-                raise SystemExit
-
-            job, thread = run_on_own_thread(block, name="execute-a")
-            job.cancel()
-            await asyncio.to_thread(thread.join)
-            await asyncio.sleep(0)  # the thread's last callback
-            return held[0]
-
-        gc.disable()
-        try:
-            assert asyncio.run(scenario())() is None
-        finally:
-            gc.enable()

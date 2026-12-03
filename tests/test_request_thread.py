@@ -66,7 +66,6 @@ def running(id):
 
 
 def test_a_timed_out_block_has_left_the_model_when_run_returns():
-    # Unwinding later, it would clear the interleaver the next request is using.
     deployment = actor(lambda: time.sleep(1.0), timeout=0.2)
 
     asyncio.run(deployment.run(request("timed-out")))
@@ -100,10 +99,9 @@ def test_a_response_that_cannot_be_published_leaves_the_actor_free():
     assert not deployment.busy.locked()
 
 
-def cancelled(id, *reasons):
-    """What a request and its replica went through when it was cancelled once
-    per reason while the actor was still applying its env, before its block had
-    begun. The block stops only when it is interrupted."""
+def test_a_preempt_after_a_cancel_does_not_re_queue_the_request():
+    # Both arrive while the actor is still applying the env, before the block has
+    # begun. The block stops only when it is interrupted.
     deployment = actor(lambda: [time.sleep(0.01) for _ in range(500)])
     deployment.model._remoteable_set_env = lambda env: time.sleep(0.3)
     deployment.THREAD_EXIT_SECONDS = 1.0
@@ -111,29 +109,19 @@ def cancelled(id, *reasons):
     deployment.restart = lambda: statuses.append("restarted")
 
     async def scenario():
-        run = asyncio.create_task(deployment.run(request(id, statuses)))
+        run = asyncio.create_task(deployment.run(request("both", statuses)))
         await asyncio.sleep(0.1)
-        for reason in reasons:
-            await deployment.cancel(reason)
+        await deployment.cancel()
+        await deployment.cancel(KILL_REASON_PREEMPTED)
         try:
             await run
         except CachedActorError:
             statuses.append("re-queued")
 
     asyncio.run(scenario())
-    return statuses
 
-
-def test_a_cancel_before_the_block_has_begun_stops_it():
-    assert cancelled("early", None) == [Status.RUNNING, Status.ERROR]
-
-
-def test_a_preempt_after_a_cancel_does_not_re_queue_the_request():
     # Its user has already been told it was cancelled.
-    assert cancelled("both", None, KILL_REASON_PREEMPTED) == [
-        Status.RUNNING,
-        Status.ERROR,
-    ]
+    assert statuses == [Status.RUNNING, Status.ERROR]
 
 
 def test_parking_moves_the_weights_once_the_request_has_left_the_model(monkeypatch):

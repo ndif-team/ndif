@@ -217,14 +217,13 @@ deserialize plus execute; the env swap before it and the upload after it sit
 outside. On cancel, preemption or timeout `interrupt()` calls `kill_thread`
 (`src/ndif/services/ray/deployments/modeling/util.py`), injecting `SystemExit` via `PyThreadState_SetAsyncExc`, which fires only at
 a Python bytecode boundary: it does not interrupt a CUDA kernel or native op already
-in flight. The
-sandbox actor stops the runner process first, then does the same. The thread is
+in flight. The sandbox actor stops the runner process first, then does the same.
+The response does not wait for the thread to stop; `run` waits up to
+`THREAD_EXIT_SECONDS` for it before `cleanup()`, and restarts the replica if it has
+not exited. The thread is
 created for the request, so an injection that lands late reaches only this
 request or nothing (`run_on_own_thread` in
-`src/ndif/services/ray/deployments/modeling/util.py` says why). The response does
-not wait for the thread to stop; before `cleanup()`, `run` waits up to
-`THREAD_EXIT_SECONDS` for it to exit, because a thread that unwinds later clears the
-model's interleaver under the next request, and restarts the replica if it has not.
+`src/ndif/services/ray/deployments/modeling/util.py` says why).
 
 ### The worker-thread body
 

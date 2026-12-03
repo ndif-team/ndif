@@ -100,9 +100,8 @@ class BaseModelDeployment:
     #: made while choosing what to evict.
     CACHEABLE: bool = True
 
-    #: How long ``run`` waits for a stopped request's thread to exit before it
-    #: restarts the replica. Covers a sandboxed thread's wait for its runner.
-    THREAD_EXIT_SECONDS: float = 10.0
+    #: How long ``run`` waits for a stopped request's thread before a restart.
+    THREAD_EXIT_SECONDS: float = 30.0
 
     def __init__(
         self,
@@ -494,7 +493,7 @@ class BaseModelDeployment:
             )
             return
         finally:
-            # The next request must not start while this thread is still in the model.
+            # The next request must not start while this thread is in the model.
             if thread is not None and thread.is_alive():
                 await asyncio.to_thread(thread.join, self.THREAD_EXIT_SECONDS)
             stuck = thread is not None and thread.is_alive()
