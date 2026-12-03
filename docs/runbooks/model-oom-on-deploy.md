@@ -214,8 +214,8 @@ Its keys:
 
 > **Not an OOM, but it looks like one:** `device-side assert triggered` and
 > `an illegal memory access was encountered` poison the process's CUDA context.
-> `format_error` marks them fatal and `run()` kills the actor so Ray restarts it
-> with a fresh context (`BaseModelDeployment.restart`).
+> `run()` kills the actor so Ray restarts it with a fresh context
+> (`BaseModelDeployment.restart`).
 
 ## Making room
 

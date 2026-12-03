@@ -287,13 +287,8 @@ An exception out of the raced block is formatted by
 `RequestError` (unreadable payload, architecture mismatch, an untrusted request to a model that is not on a GPU) reports its own sentence;
 anything else goes through nnsight's `clean_traceback`, which drops nnsight
 internals, then `filter_traceback`, which drops this actor's wrapper frames, leaving
-the user's code with the line text the linecache registration supplied. It also
-returns a *fatal* flag — the CUDA messages in `_UNRECOVERABLE_CUDA_ERRORS`
-("device-side assert triggered", "an illegal memory access was encountered",
-"unspecified launch failure", "uncorrectable ECC error encountered",
-"unrecognized error code") poison the process's CUDA context permanently, so `finally` calls
-`BaseModelDeployment.restart`, i.e. `ray.kill(current_actor, no_restart=False)`, and
-`max_restarts=-1` brings the replica back. `BaseModelDeployment.error_name` names
+the user's code with the line text the linecache registration supplied.
+`BaseModelDeployment.error_name` names
 the failure for telemetry (`error_type`): the exception's class name here; the
 sandbox actor reports the runner-side cause instead of its `RunnerError` wrapper.
 
@@ -306,13 +301,18 @@ re-validated, so a later request reusing the same trace-site would otherwise run
 *this* request's stale compiled block. It then drops `run`'s own references to the
 block's future: a failed block's exception lives on in it, and through its traceback
 so do the block's frames and every tensor they hold, which cleanup's collection
-could not otherwise reach. Then `restart()` on a fatal error, else
+could not otherwise reach. Then
 `BaseModelDeployment.cleanup`: clear the kill switch and `kill_reason`, drop
 `execution_ident`, `model.interleaver.cancel()`, `synchronize` on **every** card in
 `gpu_mem_bytes_by_id`, then `gc.collect` + `empty_cache`. Every card, because a block
 that fails while the model is on a later card leaves that card's kernels queued, and
 freeing their memory under them is an illegal memory access that fails the next
-request.
+request. A CUDA error that breaks the process's CUDA context (a device-side assert,
+an illegal memory access, a GPU memory fault) makes every later CUDA call fail, so
+the `synchronize` raises `torch.AcceleratorError` and `finally` calls
+`BaseModelDeployment.restart`: it flushes the telemetry sinks, then
+`ray.kill(current_actor, no_restart=False)`, and `max_restarts=-1` brings the
+replica back.
 
 `BaseModelDeployment.prepare_result` zstd-compresses (level 3) when
 `request.compress` is set and meters the size. The blob then takes one of two routes

@@ -327,10 +327,9 @@ def is_oom(exception: BaseException) -> bool:
     is the fallback, since a block can wrap or re-raise its own way out of a
     nested call and still be the same failure.
 
-    Here rather than beside ``_is_unrecoverable_cuda_error`` in the actor: that
-    one decides whether to restart a replica, this one belongs with the OOM
-    measurement it gates, and keeping it a leaf lets the tests reach it without
-    the actor's dependencies.
+    Here rather than in the actor: it belongs with the OOM measurement it gates,
+    and keeping it a leaf lets the tests reach it without the actor's
+    dependencies.
     """
     import torch
 
