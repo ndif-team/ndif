@@ -271,6 +271,15 @@ class BaseModelDeployment:
 
         self.cached = True
 
+        # The controller books these cards as free; only cuBLAS's workspaces may stay.
+        for gpu_id in self.gpu_mem_bytes_by_id:
+            allocated = torch.cuda.memory_allocated(gpu_id)
+            if allocated > 256 * 2**20:
+                raise RuntimeError(
+                    f"GPU {gpu_id} still holds {allocated / 2**20:.0f} MiB after "
+                    "the weights moved to CPU"
+                )
+
     def from_cache(self, gpu_mem_bytes_by_id: Dict[int, int]) -> None:
         """Restore weights CPU->GPU (WARM->HOT) under the new GPU allocation.
 
