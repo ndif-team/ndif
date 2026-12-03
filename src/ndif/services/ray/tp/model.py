@@ -127,7 +127,6 @@ class TPModelDeployment(BaseModelDeployment):
         self.committed = False
         self.rank_zero_raised = False
         self.rank_zero_error: Optional[BaseException] = None
-        self.dispatched = False
         # Whether the shards confirmed they went back to idle after a request
         # that never ran. False means one didn't answer, which is the only
         # version of "didn't run" that costs the replica.
@@ -227,15 +226,8 @@ class TPModelDeployment(BaseModelDeployment):
         self.committed = False
         self.rank_zero_raised = False
         self.rank_zero_error = None
-        self.dispatched = False
         self.stood_down = True
         try:
-            # Set *before* the call, not after it succeeds: `prepare` sends to
-            # every shard and only then collects, so a payload one shard rejects
-            # leaves the others already parked on a GO. "Did any shard hear about
-            # this request" is the question the stand-down below has to answer,
-            # and it is true from here on.
-            self.dispatched = True
             return self._dispatch(request, seed)
         except BaseException as exception:
             # Recorded for :meth:`_await_shards`, which runs after this returns
@@ -249,7 +241,7 @@ class TPModelDeployment(BaseModelDeployment):
             raise
         finally:
             self.abort.disarm()
-            if self.dispatched and not self.committed:
+            if not self.committed:
                 # The shards built the block and this rank did not go ahead —
                 # it failed to build the same thing, or the request died between
                 # the two. They are waiting on a GO that is never coming, so send

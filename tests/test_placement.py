@@ -257,7 +257,6 @@ class TestShardSettleVerdict:
         # These all describe a request that reached the forward; a request that
         # never ran has nothing to collect and is covered separately.
         deployment.committed = True
-        deployment.dispatched = True
         deployment.stood_down = True
         return deployment
 
@@ -312,7 +311,6 @@ class TestStandDownProtocol:
         deployment.model_key = "m"
         deployment.group = group
         deployment.committed = False
-        deployment.dispatched = False
         deployment.rank_zero_raised = False
         deployment.stood_down = True
         deployment.abort = _NullAbort()
@@ -365,8 +363,6 @@ class TestStandDownProtocol:
         # out and restarted the replica.
         group = self.Group()
         deployment = self._deployment(group)
-        deployment.dispatched = True
-        deployment.committed = False
         deployment.group.release()
         group.calls.clear()
 
@@ -378,7 +374,6 @@ class TestStandDownProtocol:
         # was told to stand down and never confirmed is in no known state.
         group = self.Group(release_lost=["rank 3: timed out"])
         deployment = self._deployment(group)
-        deployment.dispatched = True
 
         deployment.execute_raised = None
         # Drive just the stand-down half of `execute`'s finally.
@@ -391,7 +386,6 @@ class TestStandDownProtocol:
     def test_a_committed_request_is_still_collected_from(self):
         group = self.Group()
         deployment = self._deployment(group)
-        deployment.dispatched = True
         deployment.committed = True
 
         assert deployment._await_shards() is True
