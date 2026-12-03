@@ -380,10 +380,8 @@ class BaseModelDeployment:
                         message = self.format_error(exception)
 
                 if status != "completed":
-                    exec_ms = elapsed_ms(exec_started)
-                meta = request_meta(
-                    gpu_peaks(baselines), self.gpu_mem_bytes_by_id, exec_ms, error
-                )
+                    exec_ms, per_device = elapsed_ms(exec_started), gpu_peaks(baselines)
+                meta = request_meta(per_device, self.gpu_mem_bytes_by_id, exec_ms, error)
                 if status == "completed":
                     request.respond(
                         Status.COMPLETED, "Your job has been completed.",
@@ -393,7 +391,6 @@ class BaseModelDeployment:
                     request.respond(Status.ERROR, message, meta=meta)
                 self.report(status, exec_ms, exception=error, **timings)
                 if status == "preempted":
-                    # Parked (HOT->WARM) mid-run: an eviction, so the queue re-runs it.
                     raise CachedActorError(
                         f"Model actor {self.model_key} was cached (WARM) mid-execution."
                     ) from cause

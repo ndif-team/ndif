@@ -175,8 +175,9 @@ sequenceDiagram
     participant C as client channel
 
     Q->>R: run request
+    R->>R: snapshot linecache/SOURCES/BLOCKS
     R->>C: respond RUNNING
-    R->>R: gpu_baselines; snapshot linecache/SOURCES/BLOCKS
+    R->>R: gpu_baselines
     R->>M: _remoteable_set_env — PEFT swap
     R->>T: run_on_own_thread execute, raced vs timeout and kill_switch
     T->>T: RequestModel.deserialize payload
