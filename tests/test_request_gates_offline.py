@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 pytest.importorskip("boto3", reason="the API imports the object store provider")
 
 from ndif.common.schema.request import BackendRequestModel
+from ndif.common.telemetry import stamp
 from ndif.services.api import app as api
 from ndif.services.api import auth, versioning
 
@@ -70,6 +71,7 @@ def test_a_client_below_the_minimum_is_turned_away_before_its_key_is_checked(
 
 
 def test_a_caller_who_is_out_of_runtime_is_refused_and_the_request_logged(post, caplog):
+    caplog.handler.addFilter(stamp)
     with caplog.at_level(logging.INFO, logger="ndif.request"):
         response = post("0.8.0")
 
