@@ -1,12 +1,4 @@
-"""`.device` and `.devices` in an untrusted block name where the host's module is.
-
-The runner's model is a meta copy, so its own parameters are on meta. The
-runner asks the host instead (``controls.devices``).
-
-Same harness as ``test_sandbox_iter_pins``: a real gpt2 on a GPU, a runner
-spawned over a Unix socket, a ``SandboxDriver`` pumping it, and the trusted run
-as ground truth.
-"""
+"""`.device` and `.devices` in an untrusted block name the host's card."""
 
 from __future__ import annotations
 
@@ -41,22 +33,17 @@ def test_a_vector_moved_to_model_device_steers(model):
     assert torch.allclose(run_sandboxed(model, capture.blob)["logits"].cpu(), local)
 
 
-def test_a_module_off_the_first_card_reports_its_own_device_between_traces(model):
-    # The CPU stands in for a second card. A session body outside any trace has
-    # no worker to park, which is where nnsight's remote-training guide reads
-    # `module.device`.
-    model.transformer.h[11].to("cpu")
+def test_each_module_reports_its_own_device_between_traces(model):
+    # The CPU stands in for a second card. The host has no copy of `extra`.
+    cpu = torch.device("cpu")
+    model.transformer.h[11].to(cpu)
     try:
-        with model.session():
-            layer = model.transformer.h[11]
-            vals = nnsight.save([model.device, layer.device, layer.devices])
-        local = vals
-
         capture = Capture()
         with model.session(backend=capture):
             layer = model.transformer.h[11]
-            vals = nnsight.save([model.device, layer.device, layer.devices])
+            model.transformer.extra = torch.nn.Linear(4, 4)
+            vals = nnsight.save([layer.device, layer.devices, model.transformer.extra.device])
 
-        assert run_sandboxed(model, capture.blob)["vals"] == local
+        assert run_sandboxed(model, capture.blob)["vals"] == [cpu, {cpu}, cpu]
     finally:
         model.transformer.h[11].to("cuda:0")

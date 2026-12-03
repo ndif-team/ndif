@@ -31,6 +31,7 @@ from nnsight.tracing.tracer import WithBlockNotFoundError, push_result
 
 from .autograd import RunnerGraph
 from .messages import Backward, Call, Devices, Interleave, Observe, Reply, Source
+from .meta import PERSISTENT_OBJECTS
 
 #: The gradient graph of the request this process is running (`serve`).
 GRAPH: "RunnerGraph | None" = None
@@ -196,13 +197,20 @@ def ipc_module_source(self: Envoy) -> IPCSource:
     return IPCSource(self, self.path, described)
 
 
+# nnsight's own `.device` and `.devices`, read before `install` replaces them.
+_original_device = Envoy.device.fget
+_original_devices = Envoy.devices.fget
+
+
 def ipc_devices(self: Envoy) -> tuple:
-    """``(device, devices)`` of the module on the host: the one here is on meta."""
+    """``(device, devices)``: the host module's for the runner's weightless copy
+    of it, and nnsight's own for a module the block made."""
+    if PERSISTENT_OBJECTS.get(f"Module:{self.path}") is not self._module:
+        return _original_device(self), _original_devices(self)
     request = Devices(self.path)
     try:
         Mediator.current(".device")
     except ValueError:
-        # Between two traces of a session there is no worker to park.
         (answer,) = self.interleaver.link.request(request, Reply).args
         return answer
     return getcurrent().parent.switch(request)
