@@ -60,9 +60,9 @@ sinks installed on the driver don't exist here. Their config arrives via the act
 `src/ndif/services/ray/deployments/controller/cluster/deployment.py`) along with `NDIF_SERVICE=model` and
 `RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1` — that last one matters, because the
 actor sees *every* GPU on the node and targets the assigned ones itself.
-`PYTORCH_CUDA_ALLOC_CONF` is not set: the actor runs with torch's default
-allocator, because memory from `expandable_segments:True` cannot be shared with a
-sandbox runner
+`PYTORCH_CUDA_ALLOC_CONF` is `max_split_size_mb:64`, not
+`expandable_segments:True`, because memory from expandable segments cannot be
+shared with a sandbox runner
 ([the cost](../runbooks/model-oom-on-deploy.md#what-the-ledger-does-not-know)). The actor
 registers as `{replica_id}:ModelActor:{model_key}` in the `NDIF` namespace
 (`Deployment.name`), which is what the queue looks up (`model_handle` in
