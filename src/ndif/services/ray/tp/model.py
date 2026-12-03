@@ -56,7 +56,6 @@ from .common import (
     AbortedError,
     load_sharded_model,
     rank_env,
-    seed_ranks,
     visible_devices,
 )
 from .host import ShardError, ShardGroup
@@ -223,7 +222,7 @@ class TPModelDeployment(BaseModelDeployment):
         # One seed for the whole group, so a sampled generation makes the same
         # choices everywhere. Ranks that disagree here do not merely return
         # different text — they go on to all-reduce activations computed from
-        # different tokens. See common.seed_ranks.
+        # different tokens.
         seed = random.getrandbits(31)
 
         self.committed = False
@@ -277,7 +276,7 @@ class TPModelDeployment(BaseModelDeployment):
         gather decisions agree without anything being sent.
         """
         self.group.prepare(request.payload, request.compress, request.env, seed)
-        seed_ranks(seed)
+        torch.manual_seed(seed)
         return super().execute(request)
 
     def commit(self) -> None:

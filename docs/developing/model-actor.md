@@ -253,7 +253,7 @@ shards prove they can *build* a block before rank 0 commits to a forward pass.
 - `BaseModelDeployment.commit` is the seam between *can this request run* and
   *running it* — empty in the base actor, where the tensor-parallel one releases its
   other ranks.
-- `execute_traced_block` seeds the block, enters the `request_dtype` autocast region
+- `execute_traced_block` enters the `request_dtype` autocast region
   (thread-local, which is why it lives here and not in `run()`), and brackets
   `tracer.execute` in `inc()`/`dec()` the way the client's `Tracer.__exit__` does, so
   `nnsight.save()` records into this thread's save set. Saves are matched **by

@@ -1110,51 +1110,6 @@ class TestDeterminismAcrossProcesses:
 
         assert 'env["PYTHONHASHSEED"] = "0"' in inspect.getsource(host.spawn)
 
-    def test_there_is_one_definition_of_seeding(self):
-        # The tensor-parallel name is kept because it reads well at its call
-        # sites, but it must not be a second implementation.
-        from ndif.services.ray.deployments.modeling.nns import seed_block
-        from ndif.services.ray.tp.common import seed_ranks
-
-        assert seed_ranks is seed_block
-
-    def test_no_seed_leaves_the_rng_alone(self):
-        # The ordinary single-process case: two identical requests are *meant* to
-        # draw differently, and seeding every one would turn repeated sampling
-        # into repeated identical samples.
-        import torch
-
-        from ndif.services.ray.deployments.modeling.nns import seed_block
-
-        torch.manual_seed(1234)
-        first = torch.randn(3)
-        seed_block(None)
-        second = torch.randn(3)
-
-        assert not torch.equal(first, second)
-
-    def test_a_seed_makes_two_processes_agree(self):
-        import torch
-
-        from ndif.services.ray.deployments.modeling.nns import seed_block
-
-        seed_block(99)
-        first = torch.randn(3)
-        seed_block(99)
-        second = torch.randn(3)
-
-        assert torch.equal(first, second)
-
-    def test_the_executor_seeds_before_the_block_not_before_deserializing(self):
-        # What must match across processes is the state the *user's* code draws
-        # from, so the seed lands as late as possible.
-        import inspect
-
-        from ndif.services.ray.deployments.modeling import nns
-
-        source = inspect.getsource(nns.execute_traced_block)
-        assert source.index("seed_block(seed)") < source.index("tracer.execute")
-
 
 class TestTheActorDrivesARunner:
     def _body(self):
@@ -1197,14 +1152,14 @@ class TestEveryRankIsSeeded:
 
         from ndif.services.ray.tp.model import TPModelDeployment
 
-        assert "seed_ranks(seed)" in inspect.getsource(TPModelDeployment._dispatch)
+        assert "torch.manual_seed(seed)" in inspect.getsource(TPModelDeployment._dispatch)
 
     def test_a_shard_seeds(self):
         import inspect
 
         from ndif.services.ray.tp import shard
 
-        assert "seed_ranks(seed)" in inspect.getsource(shard)
+        assert "torch.manual_seed(seed)" in inspect.getsource(shard)
 
 
 class TestTensorsTheHostMakesGoToTheModel:

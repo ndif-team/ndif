@@ -33,7 +33,6 @@ from .common import (
     AbortedError,
     Channel,
     load_sharded_model,
-    seed_ranks,
 )
 
 # How long to wait for the next command before deciding rank 0 is gone. Long,
@@ -130,7 +129,7 @@ def main() -> int:
             # there for the same reason.
             try:
                 model._remoteable_set_env(env)
-                seed_ranks(seed)
+                torch.manual_seed(seed)
                 tracer, _ = prepare_traced_block(
                     model, payload, compress, RequestModel.deserialize
                 )

@@ -20,7 +20,6 @@ import logging
 import pickle
 from typing import Any, Dict, List
 
-from ..deployments.modeling.nns import seed_block as seed_ranks  # noqa: F401
 from ..sandbox.wire import recv_frame, send_frame
 
 logger = logging.getLogger("ndif.modeling")
