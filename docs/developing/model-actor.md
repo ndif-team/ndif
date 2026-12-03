@@ -237,7 +237,7 @@ tracer, deserialize_ms = prepare_traced_block(
 self.commit()
 saved = execute_traced_block(tracer, self.dtype)
 buffer = io.BytesIO()
-torch.save(saved, buffer, pickle_module=cpu_pickle_module(), pickle_protocol=4)
+torch.save(saved, buffer, pickle_module=cpu_pickle_module())
 return buffer.getvalue(), deserialize_ms
 ```
 
