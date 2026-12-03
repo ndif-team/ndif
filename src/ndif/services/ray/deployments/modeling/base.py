@@ -266,10 +266,7 @@ class BaseModelDeployment:
         """Restore weights CPU->GPU (WARM->HOT) under the new GPU allocation.
 
         Re-applies the per-process memory caps for the (possibly reassigned)
-        GPUs and moves the already-resident CPU weights onto them: a replica
-        loaded on one card and restored onto one moves with ``.to``, as
-        ``load_from_disk`` placed it; otherwise a balanced device map within
-        that budget is dispatched.
+        GPUs and moves the already-resident CPU weights onto them.
         """
         self.gpu_mem_bytes_by_id = gpu_mem_bytes_by_id
 
@@ -281,15 +278,10 @@ class BaseModelDeployment:
 
         module = self.model._module
 
-        gpu_ids = sorted(self.gpu_mem_bytes_by_id)
-        # A replica loaded across cards keeps accelerate's hooks until redispatch.
-        if len(gpu_ids) == 1 and not hasattr(module, "hf_device_map"):
-            module.to(gpu_ids[0])
-        else:
-            device_map = _get_device_map(module, "balanced", max_memory, None)
-            redispatch(module, device_map)
+        device_map = _get_device_map(module, "balanced", max_memory, None)
+        redispatch(module, device_map)
         # pipe() puts its inputs on the pipeline's device.
-        self.model.pipeline.device = torch.device("cuda", gpu_ids[0])
+        self.model.pipeline.device = torch.device("cuda", min(self.gpu_mem_bytes_by_id))
 
         torch.cuda.synchronize()
         gc.collect()
