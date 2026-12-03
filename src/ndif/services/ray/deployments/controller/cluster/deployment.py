@@ -198,7 +198,6 @@ class Deployment:
                 # Keep Ray from setting CUDA_VISIBLE_DEVICES, so the actor sees
                 # all GPUs; targeting is handled by max_memory in the actor.
                 "RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES": "1",
-                # Not expandable_segments, whose memory the sandbox cannot share.
                 "PYTORCH_CUDA_ALLOC_CONF": "max_split_size_mb:64",
                 # Redis / object store / Loki / Influx config so the actor's
                 # providers connect to the same services this controller does.
