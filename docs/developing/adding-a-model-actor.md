@@ -79,7 +79,7 @@ needs to change is in the methods it calls:
 | `execute(request) -> (bytes, float \| None)` | build the block against `self.model`, run it, `torch.save` the saved values | the block should run anywhere other than this thread/process |
 | `execution_scope(request)` | context around the raced wait; redirects stdout *and* stderr into a `LogStream` each, so prints and warnings become `LOG` responses | your executor reports output another way |
 | `interrupt()` | `kill_thread(self.execution_ident)` — inject `SystemExit` into the execution thread | there is something else to stop: a subprocess, a socket, an engine request |
-| `format_error(exc) -> (str, bool)` | strip nnsight and actor frames; flag unrecoverable CUDA errors as fatal | your errors arrive pre-formatted, or a different failure is fatal |
+| `format_error(exc) -> str` | strip nnsight and actor frames | your errors arrive pre-formatted |
 | `error_name(exc) -> str` | the exception's class name, recorded as telemetry `error_type` | your failures arrive wrapped and you can name the real cause |
 | `cleanup()` | clear the kill switch, `kill_reason` and `execution_ident`, cancel the interleaver, `synchronize` every assigned card, then `gc`/`empty_cache` | you hold per-request resources; call `super().cleanup()` |
 | `restart()` | `ray.kill(..., no_restart=False)` for a fresh CUDA context | you hold resources that would outlive the actor; release them, then `super().restart()` |

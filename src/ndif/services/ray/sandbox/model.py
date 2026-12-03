@@ -148,10 +148,10 @@ class SandboxModelDeployment(BaseModelDeployment):
 
     def format_error(self, exception):
         # A user-block failure arrives as RunnerError with its traceback already
-        # formatted in the runner (tracebacks don't survive serialization); it's
-        # user code, so never fatal. Host-side failures fall back to the base.
+        # formatted in the runner (tracebacks don't survive serialization).
+        # Host-side failures fall back to the base.
         if isinstance(exception, RunnerError):
-            return str(exception), False
+            return str(exception)
         return super().format_error(exception)
 
     def error_name(self, exception):

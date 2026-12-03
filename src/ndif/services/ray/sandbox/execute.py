@@ -79,7 +79,7 @@ def _run(link, blob: bytes, compress: bool, env: "dict | None" = None) -> None:
             # different values depending on whether the request was trusted.
             saved = execute_traced_block(tracer)
             buffer = io.BytesIO()
-            torch.save(saved, buffer, pickle_module=cpu_pickle_module())
+            torch.save(saved, buffer, pickle_module=cpu_pickle_module(), pickle_protocol=4)
         except Exception as error:
             # Format the traceback here, where it's live: an exception loses its
             # __traceback__ when cloudpickled across the socket. A worker error already

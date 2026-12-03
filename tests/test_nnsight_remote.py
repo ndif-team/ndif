@@ -774,8 +774,8 @@ class TestRemoteOOM:
 
     The allocation is refused by the per-process cap the actor sets for itself,
     so this is a bounded failure, not a way to exhaust the card: torch rejects
-    the request rather than taking the memory. OOM is also not in the actor's
-    fatal-CUDA list, so the replica survives and later tests still run.
+    the request rather than taking the memory. OOM also leaves the CUDA context
+    usable, so the replica survives and later tests still run.
     """
 
     # Comfortably past any budget gpt2 would be given, and harmless if a very

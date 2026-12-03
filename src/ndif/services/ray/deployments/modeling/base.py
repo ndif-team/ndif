@@ -37,7 +37,7 @@ from .....common.metrics import (
 )
 from .....common.providers.objectstore import ObjectStoreProvider
 from .....common.providers.ray import CachedActorError
-from .....common.telemetry import elapsed_ms, event
+from .....common.telemetry import bind, elapsed_ms, event
 from .....common.types import MODEL_KEY, REPLICA_ID
 from .nns import execute_traced_block, prepare_traced_block
 from .util import (
@@ -49,7 +49,6 @@ from .util import (
     kill_thread,
     redispatch,
     request_meta,
-    reset_process_limits,
     run_on_own_thread,
     set_default_gpu,
     set_process_limits,
@@ -67,24 +66,6 @@ logger = logging.getLogger("ndif.modeling")
 # (HOT->WARM) out from under a running request. Any other reason, including the
 # default of none, is treated as a genuine cancellation.
 KILL_REASON_PREEMPTED = "preempted"
-
-# CUDA errors that leave the process's CUDA context permanently broken — every
-# subsequent CUDA op raises — so the only recovery is restarting the process.
-# The last two are a GPU memory fault (Xid 48 in the kernel log): the driver
-# ends the CUDA context of the processes on that card. "unrecognized error code"
-# is what every later request on them raised.
-_UNRECOVERABLE_CUDA_ERRORS = (
-    "device-side assert triggered",
-    "an illegal memory access was encountered",
-    "unspecified launch failure",
-    "uncorrectable ECC error encountered",
-    "unrecognized error code",
-)
-
-
-def _is_unrecoverable_cuda_error(exception: BaseException) -> bool:
-    message = str(exception)
-    return any(marker in message for marker in _UNRECOVERABLE_CUDA_ERRORS)
 
 
 class BaseModelDeploymentArgs(BaseModel):
@@ -162,7 +143,12 @@ class BaseModelDeployment:
         # Held so we can kill+restart ourselves after an unrecoverable failure.
         self.runtime_context = ray.get_runtime_context()
 
-        self.model = self.load_from_disk()
+        with bind(model_key=model_key, replica_id=replica_id):
+            self.model = self.load_from_disk()
+        # The first request's imports, so the freeze below covers them.
+        from .....common.providers.redis import RedisProvider  # noqa: F401
+        from .....common.schema.request import BackendRequestModel  # noqa: F401
+
         # Move the loaded model's objects (hundreds of thousands) out of the
         # collector's reach so the full gc.collect in cleanup() no longer scans
         # them on every request. Nothing per-request exists yet, so nothing
@@ -229,8 +215,6 @@ class BaseModelDeployment:
             f"Loaded {self.model_key} onto GPUs {sorted(self.gpu_mem_bytes_by_id)}"
         )
         ModelLoadTimeMetric.update(
-            model_key=self.model_key,
-            replica_id=self.replica_id,
             duration_ms=elapsed_ms(started_at),
             load_type="initial",
             num_gpus=len(self.gpu_mem_bytes_by_id),
@@ -242,9 +226,9 @@ class BaseModelDeployment:
         """Offload weights GPU->CPU (HOT->WARM), freeing the GPU memory.
 
         Cancels any in-flight execution first (we're about to move the weights
-        out from under it), moves the whole module to CPU in one pass, lifts the
-        per-GPU allocation caps (``from_cache`` re-applies them), then drops the
-        now-dangling CUDA allocations so the freed VRAM is returned to the driver.
+        out from under it), moves the whole module to CPU in one pass, then drops
+        the now-dangling CUDA allocations so the freed VRAM is returned to the
+        driver.
 
         The cancel is flagged ``PREEMPTED`` because the request it interrupts did
         nothing wrong: run() turns that into a ``CachedActorError`` so the queue
@@ -255,20 +239,29 @@ class BaseModelDeployment:
 
         self.model._module.to("cpu")
 
-        reset_process_limits(self.gpu_mem_bytes_by_id)
-
         torch.cuda.synchronize()
         gc.collect()
         torch.cuda.empty_cache()
 
         self.cached = True
 
+        # The controller books these cards as free; only cuBLAS's workspaces may stay.
+        for gpu_id in self.gpu_mem_bytes_by_id:
+            allocated = torch.cuda.memory_allocated(gpu_id)
+            if allocated > 256 * 2**20:
+                raise RuntimeError(
+                    f"GPU {gpu_id} still holds {allocated / 2**20:.0f} MiB after "
+                    "the weights moved to CPU"
+                )
+
     def from_cache(self, gpu_mem_bytes_by_id: Dict[int, int]) -> None:
         """Restore weights CPU->GPU (WARM->HOT) under the new GPU allocation.
 
         Re-applies the per-process memory caps for the (possibly reassigned)
-        GPUs, computes a balanced device map within that budget, and dispatches
-        the already-resident CPU weights onto those GPUs.
+        GPUs and moves the already-resident CPU weights onto them: a replica
+        loaded on one card and restored onto one moves with ``.to``, as
+        ``load_from_disk`` placed it; otherwise a balanced device map within
+        that budget is dispatched.
         """
         self.gpu_mem_bytes_by_id = gpu_mem_bytes_by_id
 
@@ -280,8 +273,15 @@ class BaseModelDeployment:
 
         module = self.model._module
 
-        device_map = _get_device_map(module, "balanced", max_memory, None)
-        redispatch(module, device_map)
+        gpu_ids = sorted(self.gpu_mem_bytes_by_id)
+        # A replica loaded across cards keeps accelerate's hooks until redispatch.
+        if len(gpu_ids) == 1 and not hasattr(module, "hf_device_map"):
+            module.to(gpu_ids[0])
+        else:
+            device_map = _get_device_map(module, "balanced", max_memory, None)
+            redispatch(module, device_map)
+        # pipe() puts its inputs on the pipeline's device.
+        self.model.pipeline.device = torch.device("cuda", gpu_ids[0])
 
         torch.cuda.synchronize()
         gc.collect()
@@ -291,13 +291,12 @@ class BaseModelDeployment:
 
         self.cached = False
 
-        ModelLoadTimeMetric.update(
-            model_key=self.model_key,
-            replica_id=self.replica_id,
-            duration_ms=elapsed_ms(started_at),
-            load_type="from_cache",
-            num_gpus=len(self.gpu_mem_bytes_by_id),
-        )
+        with bind(model_key=self.model_key, replica_id=self.replica_id):
+            ModelLoadTimeMetric.update(
+                duration_ms=elapsed_ms(started_at),
+                load_type="from_cache",
+                num_gpus=len(self.gpu_mem_bytes_by_id),
+            )
 
     async def run(self, request: "BackendRequestModel") -> None:
         """Execute a request against this actor's live model, on a worker thread
@@ -311,205 +310,198 @@ class BaseModelDeployment:
         Everything else — the timeout/cancel race, metrics, event logs,
         cleanup/restart, and the RUNNING/COMPLETED/ERROR responses — is shared.
         """
-        # Weights are on CPU (WARM); the queue must treat this like a missing
-        # replica. Raise before the try so it propagates as an eviction rather
-        # than being turned into a user-facing ERROR response.
-        if self.cached:
-            raise CachedActorError(f"Model actor {self.model_key} is cached (WARM).")
-
-        request.respond(Status.RUNNING, "Your job has started running.")
-
-        # Snapshot per-GPU allocation to attribute this request's own extra memory
-        # footprint after it runs.
-        baselines = gpu_baselines(self.gpu_mem_bytes_by_id)
-
-        # Confines this request's source-cache mutations to it; see
-        # nnsight's `block_scope` for what leaks without it. Entered here rather than
-        # wrapping the body so the `finally` below stays the single exit point.
-        # (A no-op for a subclass that deserializes out-of-process.)
-        scope = block_scope()
-        scope.__enter__()
-        fatal = False
-        url = None
-        # The result itself, when it is going back over the socket rather than
-        # through the object store. Mutually exclusive with `url`.
-        inline: Optional[bytes] = None
-        # Phase timings (ms) for the ExecutionTimeMetric; stay None until measured.
-        exec_ms: Optional[float] = None
-        deserialize_ms: Optional[float] = None
-        upload_ms: Optional[float] = None
-        try:
-            exec_started = time.time()
-
-            # Apply the request's per-request environment to the host model before
-            # it runs (e.g. swap the PEFT adapter it asked for). Host-side and
-            # before execute, so it covers both the in-process actor and the
-            # sandbox actor (whose runner drives this same self.model); execute()
-            # recomputes the persistent objects afterward, so a swapped module tree
-            # is reflected. Off the event loop, since a first-time adapter load can
-            # block on I/O. Inside the try so a failure (e.g. an unloadable adapter)
-            # surfaces to the user as an ERROR with the exact message via
-            # format_error, rather than the queue's generic submission error.
-            await asyncio.to_thread(self.model._remoteable_set_env, request.env)
-
-            # Run the block on a thread of its own (why: run_on_own_thread), raced
-            # against the timeout and the cancel signal. execute() returns
-            # (result_blob, deserialize_ms).
-            job = run_on_own_thread(
-                lambda: self.execute(request), name=f"execute-{request.id}"
-            )
-            kill = asyncio.create_task(self.kill_switch.wait())
-            with self.execution_scope(request):
-                done, pending = await asyncio.wait(
-                    {job, kill},
-                    timeout=self.execution_timeout,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-            for task in pending:
-                task.cancel()
-
-            if job in done:
-                data, deserialize_ms = job.result()  # re-raises the block's error
-                exec_ms = elapsed_ms(exec_started)
-            elif kill in done:
-                self.interrupt()
-                if self.kill_reason == KILL_REASON_PREEMPTED:
-                    # The replica is being parked (HOT->WARM) out from under a
-                    # request that was running fine. Fail it the way a *removed*
-                    # actor fails — raise so the queue's EVICTED_ERRORS path puts
-                    # it back at the front of the line and re-provisions — rather
-                    # than erroring a user who did nothing wrong and whose work is
-                    # still runnable.
-                    #
-                    # Parking used to be the harsher of the two eviction outcomes
-                    # precisely because it was the tidier one for the cluster: it
-                    # keeps the weights in CPU RAM for a fast restore, and killed
-                    # the request as a side effect.
-                    self.report(request, "preempted", elapsed_ms(exec_started))
-                    raise CachedActorError(
-                        f"Model actor {self.model_key} was cached (WARM) "
-                        "mid-execution."
-                    )
-                # Any other cancellation is deliberate: somebody wants this
-                # request stopped. Terminal, and never re-queued — a re-queue
-                # goes to the front of the line, so retrying a request that was
-                # cancelled on purpose would re-run it indefinitely.
-                request.respond(
-                    Status.ERROR,
-                    "Your job was cancelled or preempted by the server.",
-                    meta=request_meta(
-                        gpu_peaks(baselines),
-                        self.gpu_mem_bytes_by_id,
-                        elapsed_ms(exec_started),
-                    ),
-                )
-                self.report(request, "cancelled", elapsed_ms(exec_started))
-                return
-            else:
-                self.interrupt()
-                request.respond(
-                    Status.ERROR,
-                    f"Your job exceeded the execution timeout of "
-                    f"{self.execution_timeout}s.",
-                    meta=request_meta(
-                        gpu_peaks(baselines),
-                        self.gpu_mem_bytes_by_id,
-                        elapsed_ms(exec_started),
-                    ),
-                )
-                self.report(request, "timeout", elapsed_ms(exec_started))
-                return
-
-            # Attribute this request's extra GPU footprint (peak - baseline).
-            per_device = gpu_peaks(baselines)
-            if per_device:
-                GPUMemMetric.update(
-                    model_key=self.model_key,
-                    replica_id=self.replica_id,
-                    request_id=request.id,
-                    api_key=request.api_key,
-                    email=request.email,
-                    per_device=per_device,
-                )
-
-            upload_started = time.time()
-            # Hand the result straight back on the COMPLETED response when it is
-            # small enough (and there is a socket to hand it to). A non-blocking
-            # request has no live channel, so it always goes to the object store.
-            blob = self.prepare_result(request, data)
-            if (
-                request.session_id
-                and len(blob) <= ObjectStoreProvider.max_socket_result_bytes
-            ):
-                inline = blob
-            else:
-                url = self.upload_bytes(request, blob)
-            upload_ms = elapsed_ms(upload_started)
-        except CachedActorError:
-            # Eviction, not a failure of the request. Propagate so the queue
-            # re-queues it; turning this into a user-facing ERROR is exactly the
-            # bug above. The finally below still restores state and cleans up.
-            raise
-        except Exception as exception:
+        with bind(replica_id=self.replica_id, **request.identity):
+            # Weights are on CPU (WARM); the queue must treat this like a missing
+            # replica. Raise before the try so it propagates as an eviction rather
+            # than being turned into a user-facing ERROR response.
             if self.cached:
-                # to_cache moved the weights to CPU under this request, and the
-                # forward failed on them before the preempting cancel reached
-                # it. The request did nothing wrong: re-queue it, as above.
-                self.report(request, "preempted", elapsed_ms(exec_started))
-                raise CachedActorError(
-                    f"Model actor {self.model_key} was cached (WARM) mid-execution."
-                ) from exception
-            message, fatal = self.format_error(exception)
-            request.respond(
-                Status.ERROR,
-                message,
-                meta=request_meta(
-                    gpu_peaks(baselines),
-                    self.gpu_mem_bytes_by_id,
+                raise CachedActorError(f"Model actor {self.model_key} is cached (WARM).")
+
+            request.respond(Status.RUNNING, "Your job has started running.")
+
+            # Snapshot per-GPU allocation to attribute this request's own extra memory
+            # footprint after it runs.
+            baselines = gpu_baselines(self.gpu_mem_bytes_by_id)
+
+            # Confines this request's source-cache mutations to it; see
+            # nnsight's `block_scope` for what leaks without it. Entered here rather than
+            # wrapping the body so the `finally` below stays the single exit point.
+            # (A no-op for a subclass that deserializes out-of-process.)
+            scope = block_scope()
+            scope.__enter__()
+            url = None
+            # The result itself, when it is going back over the socket rather than
+            # through the object store. Mutually exclusive with `url`.
+            inline: Optional[bytes] = None
+            # Phase timings (ms) for the ExecutionTimeMetric; stay None until measured.
+            exec_ms: Optional[float] = None
+            deserialize_ms: Optional[float] = None
+            upload_ms: Optional[float] = None
+            try:
+                exec_started = time.time()
+
+                # Apply the request's per-request environment to the host model before
+                # it runs (e.g. swap the PEFT adapter it asked for). Host-side and
+                # before execute, so it covers both the in-process actor and the
+                # sandbox actor (whose runner drives this same self.model); execute()
+                # recomputes the persistent objects afterward, so a swapped module tree
+                # is reflected. Off the event loop, since a first-time adapter load can
+                # block on I/O. Inside the try so a failure (e.g. an unloadable adapter)
+                # surfaces to the user as an ERROR with the exact message via
+                # format_error, rather than the queue's generic submission error.
+                await asyncio.to_thread(self.model._remoteable_set_env, request.env)
+
+                # Run the block on a thread of its own (why: run_on_own_thread), raced
+                # against the timeout and the cancel signal. execute() returns
+                # (result_blob, deserialize_ms).
+                job = run_on_own_thread(
+                    lambda: self.execute(request), name=f"execute-{request.id}"
+                )
+                kill = asyncio.create_task(self.kill_switch.wait())
+                with self.execution_scope(request):
+                    done, pending = await asyncio.wait(
+                        {job, kill},
+                        timeout=self.execution_timeout,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                for task in pending:
+                    task.cancel()
+
+                if job in done:
+                    data, deserialize_ms = job.result()  # re-raises the block's error
+                    exec_ms = elapsed_ms(exec_started)
+                elif kill in done:
+                    self.interrupt()
+                    if self.kill_reason == KILL_REASON_PREEMPTED:
+                        # The replica is being parked (HOT->WARM) out from under a
+                        # request that was running fine. Fail it the way a *removed*
+                        # actor fails — raise so the queue's EVICTED_ERRORS path puts
+                        # it back at the front of the line and re-provisions — rather
+                        # than erroring a user who did nothing wrong and whose work is
+                        # still runnable.
+                        #
+                        # Parking used to be the harsher of the two eviction outcomes
+                        # precisely because it was the tidier one for the cluster: it
+                        # keeps the weights in CPU RAM for a fast restore, and killed
+                        # the request as a side effect.
+                        self.report("preempted", elapsed_ms(exec_started))
+                        raise CachedActorError(
+                            f"Model actor {self.model_key} was cached (WARM) "
+                            "mid-execution."
+                        )
+                    # Any other cancellation is deliberate: somebody wants this
+                    # request stopped. Terminal, and never re-queued — a re-queue
+                    # goes to the front of the line, so retrying a request that was
+                    # cancelled on purpose would re-run it indefinitely.
+                    request.respond(
+                        Status.ERROR,
+                        "Your job was cancelled or preempted by the server.",
+                        meta=request_meta(
+                            gpu_peaks(baselines),
+                            self.gpu_mem_bytes_by_id,
+                            elapsed_ms(exec_started),
+                        ),
+                    )
+                    self.report("cancelled", elapsed_ms(exec_started))
+                    return
+                else:
+                    self.interrupt()
+                    request.respond(
+                        Status.ERROR,
+                        f"Your job exceeded the execution timeout of "
+                        f"{self.execution_timeout}s.",
+                        meta=request_meta(
+                            gpu_peaks(baselines),
+                            self.gpu_mem_bytes_by_id,
+                            elapsed_ms(exec_started),
+                        ),
+                    )
+                    self.report("timeout", elapsed_ms(exec_started))
+                    return
+
+                # Attribute this request's extra GPU footprint (peak - baseline).
+                per_device = gpu_peaks(baselines)
+                if per_device:
+                    GPUMemMetric.update(per_device=per_device)
+
+                upload_started = time.time()
+                # Hand the result straight back on the COMPLETED response when it is
+                # small enough (and there is a socket to hand it to). A non-blocking
+                # request has no live channel, so it always goes to the object store.
+                blob = await asyncio.to_thread(self.prepare_result, request, data)
+                # Drop the uncompressed result before the upload; the future holds it too.
+                data = job = done = None
+                if (
+                    request.session_id
+                    and len(blob) <= ObjectStoreProvider.max_socket_result_bytes
+                ):
+                    inline = blob
+                else:
+                    url = await asyncio.to_thread(self.upload_bytes, request, blob)
+                upload_ms = elapsed_ms(upload_started)
+            except CachedActorError:
+                # Eviction, not a failure of the request. Propagate so the queue
+                # re-queues it; turning this into a user-facing ERROR is exactly the
+                # bug above. The finally below still restores state and cleans up.
+                raise
+            except Exception as exception:
+                if self.cached:
+                    # to_cache moved the weights to CPU under this request, and the
+                    # forward failed on them before the preempting cancel reached
+                    # it. The request did nothing wrong: re-queue it, as above.
+                    self.report("preempted", elapsed_ms(exec_started))
+                    raise CachedActorError(
+                        f"Model actor {self.model_key} was cached (WARM) mid-execution."
+                    ) from exception
+                message = self.format_error(exception)
+                request.respond(
+                    Status.ERROR,
+                    message,
+                    meta=request_meta(
+                        gpu_peaks(baselines),
+                        self.gpu_mem_bytes_by_id,
+                        elapsed_ms(exec_started),
+                        exception,
+                    ),
+                )
+                self.report(
+                    "error",
                     elapsed_ms(exec_started),
-                    exception,
-                ),
+                    exception=exception,
+                )
+                return
+            finally:
+                # Undo this request's linecache + nnsight SOURCES/BLOCKS mutations so
+                # nothing it registered outlives it, then reclaim per-request state — or
+                # restart on a fatal, CUDA-context-corrupting error.
+                scope.__exit__(None, None, None)
+                # A failed block's exception lives on in `job` (and `done`), and its
+                # traceback holds the block's frames and their tensors. Drop them, or
+                # cleanup cannot collect them and the next request starts with that
+                # memory still allocated.
+                job = done = pending = None
+                # cleanup's synchronize raises once the CUDA context is broken.
+                try:
+                    self.cleanup()
+                except torch.AcceleratorError:
+                    self.restart()
+
+            # A pickled response carries the bytes themselves; a JSON one carries a
+            # url to fetch them from. `pickled` is what tells /subscribe to forward
+            # this as a binary frame.
+            request.respond(
+                Status.COMPLETED,
+                "Your job has been completed.",
+                data=inline if inline is not None else url,
+                pickled=inline is not None,
+                meta=request_meta(per_device, self.gpu_mem_bytes_by_id, exec_ms),
             )
             self.report(
-                request,
-                "error",
-                elapsed_ms(exec_started),
-                exception=exception,
-                fatal=fatal,
+                "completed",
+                exec_ms,
+                deserialize_ms=deserialize_ms,
+                upload_ms=upload_ms,
             )
-            return
-        finally:
-            # Undo this request's linecache + nnsight SOURCES/BLOCKS mutations so
-            # nothing it registered outlives it, then reclaim per-request state — or
-            # restart on a fatal, CUDA-context-corrupting error.
-            scope.__exit__(None, None, None)
-            # A failed block's exception lives on in `job` (and `done`), and its
-            # traceback holds the block's frames and their tensors. Drop them, or
-            # cleanup cannot collect them and the next request starts with that
-            # memory still allocated.
-            job = done = pending = None
-            if fatal:
-                self.restart()
-            else:
-                self.cleanup()
-
-        # A pickled response carries the bytes themselves; a JSON one carries a
-        # url to fetch them from. `pickled` is what tells /subscribe to forward
-        # this as a binary frame.
-        request.respond(
-            Status.COMPLETED,
-            "Your job has been completed.",
-            data=inline if inline is not None else url,
-            pickled=inline is not None,
-            meta=request_meta(per_device, self.gpu_mem_bytes_by_id, exec_ms),
-        )
-        self.report(
-            request,
-            "completed",
-            exec_ms,
-            deserialize_ms=deserialize_ms,
-            upload_ms=upload_ms,
-        )
 
     def execute(self, request: "BackendRequestModel") -> "tuple[bytes, float]":
         """Worker-thread body: deserialize, run the block, torch.save the result.
@@ -538,7 +530,7 @@ class BaseModelDeployment:
         saved = execute_traced_block(tracer)
 
         buffer = io.BytesIO()
-        torch.save(saved, buffer, pickle_module=cpu_pickle_module())
+        torch.save(saved, buffer, pickle_module=cpu_pickle_module(), pickle_protocol=4)
         return buffer.getvalue(), deserialize_ms
 
     def commit(self) -> None:
@@ -582,23 +574,20 @@ class BaseModelDeployment:
         """Interrupt the in-flight execution thread (best-effort; see kill_thread)."""
         kill_thread(self.execution_ident)
 
-    def format_error(self, exception: BaseException) -> "tuple[str, bool]":
-        """Format an execution failure for the client, and whether it's fatal.
+    def format_error(self, exception: BaseException) -> str:
+        """Format an execution failure for the client.
 
         Drops nnsight internals (clean_traceback) and this actor's own wrapper
-        frames, leaving the user's code, and flags an unrecoverable CUDA error so
-        run() restarts the replica.
+        frames, leaving the user's code.
         """
         # A rejected request (unreadable payload, architecture mismatch) has no
-        # user frames to show — report the sentence it already carries. Not
-        # fatal: the request is unusable, the actor is fine.
+        # user frames to show — report the sentence it already carries.
         if isinstance(exception, RequestError):
-            return str(exception), False
+            return str(exception)
 
         tb = clean_traceback(exception.__traceback__)
         tb = filter_traceback(tb, lambda frame: frame.f_code.co_filename != __file__)
-        message = "".join(traceback.format_exception(type(exception), exception, tb))
-        return message, _is_unrecoverable_cuda_error(exception)
+        return "".join(traceback.format_exception(type(exception), exception, tb))
 
     def error_name(self, exception: BaseException) -> str:
         """The name a failure is recorded under (``error_type`` in telemetry).
@@ -615,12 +604,10 @@ class BaseModelDeployment:
 
     def report(
         self,
-        request: "BackendRequestModel",
         status: str,
         exec_ms: Optional[float],
         *,
         exception: Optional[BaseException] = None,
-        fatal: bool = False,
         deserialize_ms: Optional[float] = None,
         upload_ms: Optional[float] = None,
     ) -> None:
@@ -629,9 +616,6 @@ class BaseModelDeployment:
         if status == "cancelled":
             event(
                 logger, "model execution cancelled", level=logging.WARNING,
-                model_key=self.model_key, replica_id=self.replica_id,
-                request_id=request.id,
-                api_key=request.api_key, email=request.email,
                 stage="running", error_type="cancelled", exec_ms=exec_ms,
             )
         elif status == "preempted":
@@ -641,17 +625,11 @@ class BaseModelDeployment:
             # spike, and so preemption rate is greppable.
             event(
                 logger, "model execution preempted; requeued", level=logging.WARNING,
-                model_key=self.model_key, replica_id=self.replica_id,
-                request_id=request.id,
-                api_key=request.api_key, email=request.email,
                 stage="running", error_type="preempted", exec_ms=exec_ms,
             )
         elif status == "timeout":
             event(
                 logger, "model execution timed out", level=logging.WARNING,
-                model_key=self.model_key, replica_id=self.replica_id,
-                request_id=request.id,
-                api_key=request.api_key, email=request.email,
                 stage="running", error_type="timeout",
                 execution_timeout=self.execution_timeout, exec_ms=exec_ms,
             )
@@ -659,17 +637,11 @@ class BaseModelDeployment:
             event(
                 logger, "model execution errored", level=logging.ERROR,
                 exc_info=exception is not None,
-                model_key=self.model_key, replica_id=self.replica_id,
-                request_id=request.id,
-                api_key=request.api_key, email=request.email,
                 stage="running",
                 error_type=self.error_name(exception) if exception else "error",
-                fatal=fatal, exec_ms=exec_ms,
+                exec_ms=exec_ms,
             )
         ExecutionTimeMetric.update(
-            model_key=self.model_key, replica_id=self.replica_id,
-            request_id=request.id,
-            api_key=request.api_key, email=request.email,
             status=status, exec_ms=exec_ms,
             deserialize_ms=deserialize_ms, upload_ms=upload_ms,
         )
@@ -698,7 +670,13 @@ class BaseModelDeployment:
         device-side assert poisons the context for every later op). ``max_restarts=-1``
         means Ray brings the replica back and it reloads the model.
         """
+        from .....common.providers.influx import InfluxProvider
+        from .....common.providers.loki import LokiProvider
+
         logger.warning(f"Restarting model actor for {self.model_key}")
+        # ray.kill skips atexit handlers, so send what the sinks still hold first.
+        InfluxProvider.disconnect()
+        LokiProvider.disconnect()
         ray.kill(self.runtime_context.current_actor, no_restart=False)
 
     def cleanup(self) -> None:
@@ -731,19 +709,13 @@ class BaseModelDeployment:
         one was taken.
         """
         # Match the request's compression so the client decompresses correctly.
-        # zstd level 3: near-lz4 speed with a better ratio — a good balance for
+        # zstd level 1: near-lz4 speed with a better ratio — a good balance for
         # the large tensor blobs here (the client unzips under request.compress).
         if request.compress:
-            data = zstandard.ZstdCompressor(level=3).compress(data)
+            data = zstandard.ZstdCompressor(level=1).compress(data)
 
         RequestResponseSizeMetric.update(
-            model_key=self.model_key,
-            replica_id=self.replica_id,
-            request_id=request.id,
-            api_key=request.api_key,
-            email=request.email,
-            response_bytes=len(data),
-            compressed=request.compress,
+            response_bytes=len(data), compressed=request.compress
         )
 
         return data

@@ -39,7 +39,6 @@ server-side ones.
 | `tags` | `set[str]` | `set()` | The caller's user_tags, stamped at ingress (with auth off: as sent, defaulting to `{"trusted"}`). Read by three properties: `trusted` (**selects the execution path** — see below), `trust_remote_code` (may deploy a model whose key carries `trust_remote_code`; `trusted` implies it — [auth-and-limits.md](../concepts/auth-and-limits.md#trust_remote_code)) and `priority` (sorts ahead as a *group*, FIFO within each group, `src/ndif/services/ray/queue/request_queue.py` `RequestQueue.rank`; no aging, so saturated priority traffic starves normal requests). |
 | `payload` | `Optional[bytes]` | `None` | The serialized interventions blob, filled from the multipart `blob` part by `create_request`. Not part of the client's JSON envelope. |
 | `enqueued_at` | `Optional[float]` | `None` | Unix time the request joined a model's in-memory queue (`Processor.enqueue`); the autoscaler reads it to spot a stale queue. Preserved on a re-queue. |
-| `replica_id` | `Optional[str]` | `None` | The replica the dispatcher last sent the request to (`Replica.dispatch`). The request's `status_time` points and lifecycle events carry it from then on. |
 | `last_status` / `last_status_time` | `Optional[Status]` / `Optional[float]` | `None` | The status the request is in and when it entered it. `last_status_time` is seeded at `RECEIVED`, so it doubles as the ingress time; per-stage latency comes from the `status_time` metric ([telemetry-internals.md](../developing/telemetry-internals.md)). |
 
 ### `trusted` — the flag that picks how user code runs
@@ -81,7 +80,7 @@ the same sentence. Past the API, the whole request travels as pickle:
 |---|---|---|
 | API worker → dispatcher | `pickle.dumps` onto the Redis list `NDIF_QUEUE_KEY`, `LPUSH`/`BRPOP` | `create_request`, `Dispatcher.get` |
 | dispatcher → model actor | Ray serialization of `handle.run.remote(request)` | `src/ndif/services/ray/queue/replica.py` `Replica.dispatch` |
-| actor → result | `torch.save` with a CUDA→CPU relocating pickler, zstd level 3 if `compress` | `BaseModelDeployment.execute`, `BaseModelDeployment.prepare_result` |
+| actor → result | `torch.save` with a CUDA→CPU relocating pickler, zstd level 1 if `compress` | `BaseModelDeployment.execute`, `BaseModelDeployment.prepare_result` |
 
 > **Gotcha:** every server-side field is a declared field, so a client can put
 > `id`, `email` or `tags` in the envelope. With auth on, `validate_request`
