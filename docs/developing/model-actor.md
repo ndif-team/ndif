@@ -188,8 +188,8 @@ sequenceDiagram
     alt blob over the socket cap, or no session_id
         R->>S: put request-id.pt, then presign a GET url
     end
-    R->>R: finally restore snapshots, cleanup
     R->>C: respond COMPLETED with the blob or the url
+    R->>R: finally cleanup, then restore snapshots
 ```
 
 ### The race
@@ -294,12 +294,13 @@ sandbox actor reports the runner-side cause instead of its `RunnerError` wrapper
 
 ### The finally block, and the upload
 
-`finally` exits nnsight's `block_scope()` (`nnsight.tracing.globals`), entered before the try, restoring
+`run` holds nnsight's `block_scope()` (`nnsight.tracing.globals`) around the whole
+request, through cleanup. Leaving it restores
 `linecache.cache` and nnsight's process-global `SOURCES`/`BLOCKS` memos from the
 snapshots taken on entry — they're keyed by `(filename, line)` and never
 re-validated, so a later request reusing the same trace-site would otherwise run
-*this* request's stale compiled block. It then drops `run`'s own references to the
-block's future: a failed block's exception lives on in it, and through its traceback
+*this* request's stale compiled block. `finally` drops `run`'s own references to the
+block's future and its error: a failed block's exception lives on in them, and through its traceback
 so do the block's frames and every tensor they hold, which cleanup's collection
 could not otherwise reach. Then
 `BaseModelDeployment.cleanup`: clear the kill switch and `kill_reason`, drop
