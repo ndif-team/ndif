@@ -86,7 +86,7 @@ The request was accepted and something failed later. `RemoteBackend` raises
 
 | Text the user sees | What the server logs say | Whose fault | Fatal? Retry? |
 |---|---|---|---|
-| A traceback through the user's own lines | `model execution errored` (`ndif.modeling`); `error_type` is the exception's class — on the sandboxed path the terminal exception carried by `RunnerError`, not the wrapper | User | Not fatal. Retry is pointless until the code changes. Five CUDA messages are the exception — [below](#the-fatal-cuda-errors) |
+| A traceback through the user's own lines | `model execution errored` (`ndif.modeling`); `error_type` is the exception's class — on the sandboxed path the terminal exception carried by `RunnerError`, not the wrapper | User | Not fatal. Retry is pointless until the code changes. A CUDA error that breaks the CUDA context is the exception — [below](#the-fatal-cuda-errors) |
 | `OutOfOrderError: '<location>' was requested but the model already ran past it` | as above | User: a block accessed modules out of forward-pass order | Not fatal |
 | `ValueError: A barrier was never reached by every block it waits for; check the count it was created with` | as above | User: a `tracer.barrier(n)` whose `n` exceeds the blocks that call it | Not fatal |
 | `Your request payload could not be read (<Type>: <detail>). It may be truncated or corrupted in transit, …` | the same sentence | User or network: truncated, corrupted, or compressed differently than `compress` declared. A `ModuleNotFoundError` in `<detail>` means the block references a package the server lacks; an `AttributeError`/`UnpicklingError` on a class means mismatched nnsight versions | Not fatal. Re-send once; if it repeats, compare versions |
@@ -106,16 +106,17 @@ The request was accepted and something failed later. `RemoteBackend` raises
 
 ### The fatal CUDA errors
 
-`format_error` flags five messages as fatal (`src/ndif/services/ray/deployments/modeling/base.py`
-`_UNRECOVERABLE_CUDA_ERRORS`): `device-side assert triggered`,
-`an illegal memory access was encountered`, `unspecified launch failure`,
-`uncorrectable ECC error encountered` and `unrecognized error code`. They poison
-the process's CUDA context, so `run()` restarts the actor
-(`BaseModelDeployment.restart`) and Ray brings it back with a reload. The
+A CUDA error such as `device-side assert triggered`, `an illegal memory access was
+encountered` or `unspecified launch failure` breaks the process's CUDA context:
+every later CUDA call in the process fails, including the `synchronize` in
+`BaseModelDeployment.cleanup` after the request. When that raises, `run()` restarts
+the actor (`src/ndif/services/ray/deployments/modeling/base.py`
+`BaseModelDeployment.restart`) and Ray brings it back with a reload. The
 triggering user still gets their traceback; every other user of that model waits
 out a load cycle.
 
-The last two are a hardware fault, not a user's mistake: the GPU reported a
+`uncorrectable ECC error encountered` and `unrecognized error code` are a hardware
+fault, not a user's mistake: the GPU reported a
 memory error it could not correct (`Xid 48` in the node's kernel log), and the
 driver ended the CUDA context of the processes on that card. The replica comes
 back on the same card. If it faults again, the card needs a reset by whoever
