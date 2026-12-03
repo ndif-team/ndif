@@ -22,7 +22,7 @@ from ndif.services.ray.deployments.modeling.base import BaseModelDeployment
 
 
 class Request:
-    id, api_key, email, env, session_id, compress = "r", None, None, {}, None, False
+    id, identity, env, session_id, compress = "r", {}, {}, None, False
 
     def __init__(self):
         self.responses = []

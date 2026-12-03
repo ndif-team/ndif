@@ -105,10 +105,7 @@ class Processor:
         event(
             logger,
             "request enqueued",
-            model_key=self.model_key,
-            request_id=request.id,
-            api_key=request.api_key,
-            email=request.email,
+            **request.identity,
             stage="queued",
             queue_size=self.queue.qsize(),
             replicas=len(self.replicas),

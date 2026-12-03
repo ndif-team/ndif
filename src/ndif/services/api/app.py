@@ -27,7 +27,7 @@ from ndif.common.providers.objectstore import ObjectStoreProvider
 from ndif.common.providers.redis import RedisProvider
 from ndif.common.schema import BackendRequestModel, BackendResponseModel, Status
 from ndif.common.schema.request import RESULT_NOTICE
-from ndif.common.telemetry import event
+from ndif.common.telemetry import bind, event
 from ndif.common.redis import (
     ENV_KEY,
     ENV_READY_CHANNEL,
@@ -207,14 +207,10 @@ async def create_request(
         except ValueError:
             sent_at = None
     if sent_at is not None and received_at >= sent_at:
-        RequestStatusTimeMetric.update(
-            model_key=request.model_key,
-            request_id=request.id,
-            api_key=request.api_key,
-            email=request.email,
-            status="SENT",
-            duration_ms=round((received_at - sent_at) * 1000, 2),
-        )
+        with bind(**request.identity):
+            RequestStatusTimeMetric.update(
+                status="SENT", duration_ms=round((received_at - sent_at) * 1000, 2)
+            )
     # Advance to RECEIVED — seeds the clock so the next hop (QUEUED) bills the
     # RECEIVED->queue gap, and last_status_time travels with the pickled request —
     # and build the response we return once the request is enqueued.
@@ -232,16 +228,13 @@ async def create_request(
     # the request (nothing downstream reads it).
     ip_address = http_request.client.host if http_request.client else None
 
-    RequestSizeMetric.update(
-        model_key=request.model_key,
-        request_id=request.id,
-        api_key=request.api_key,
-        email=request.email,
-        session_id=request.session_id,
-        ip_address=ip_address,
-        user_agent=user_agent,
-        payload_bytes=len(request.payload) if request.payload else 0,
-    )
+    with bind(**request.identity):
+        RequestSizeMetric.update(
+            session_id=request.session_id,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            payload_bytes=len(request.payload) if request.payload else 0,
+        )
 
     return response
 
