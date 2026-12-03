@@ -64,19 +64,12 @@ KILL_REASON_PREEMPTED = "preempted"
 
 
 class BaseModelDeploymentArgs(BaseModel):
-    """Constructor arguments the controller passes to a model actor.
-
-    The controller sets ``model_key`` / ``execution_timeout`` / ``dtype`` and then
-    injects the assigned GPU allocation as ``gpu_mem_bytes_by_id``, and the
-    replica's id as ``replica_id``, before ``create``.
-    """
+    """Constructor arguments the controller passes to a model actor."""
 
     model_key: MODEL_KEY
     replica_id: Optional[REPLICA_ID] = None
     execution_timeout: Optional[float] = None
     gpu_mem_bytes_by_id: Dict[int, int] = {}
-    # Must match the dtype the controller's evaluator estimated this model's size
-    # with, or GPU accounting is wrong.
     dtype: str = "bfloat16"
 
 
@@ -96,9 +89,7 @@ class BaseModelDeployment:
         dtype: str = "bfloat16",
         replica_id: Optional[REPLICA_ID] = None,
     ) -> None:
-        # Install the telemetry sinks in this actor's worker process (each Ray
-        # actor is its own process, so they must be set up here, not on the
-        # driver).
+        # Install the telemetry sinks here: each Ray actor is its own process.
         from .....common.providers.influx import InfluxProvider
         from .....common.providers.loki import LokiProvider
 
@@ -110,7 +101,6 @@ class BaseModelDeployment:
         self.execution_timeout = execution_timeout
         self.gpu_mem_bytes_by_id = gpu_mem_bytes_by_id or {}
         # Two halves of one setting, because a quantization is not a torch.dtype.
-        # `dtype` is what the model computes in and what user execution autocasts to.
         self.dtype_name = dtype
         self.dtype = resolve_dtype(dtype)
         self.model = None
@@ -121,7 +111,6 @@ class BaseModelDeployment:
         self.kill_reason: Optional[str] = None
         self.execution_ident: Optional[int] = None
 
-        # Held so we can kill+restart ourselves after an unrecoverable failure.
         self.runtime_context = ray.get_runtime_context()
 
         with bind(model_key=model_key, replica_id=replica_id):
@@ -348,13 +337,12 @@ class BaseModelDeployment:
     def execute(self, request: "BackendRequestModel") -> "tuple[bytes, float]":
         """Worker-thread body: deserialize, run the block, torch.save the result.
 
-        Autocast stays here because its state is thread-local.
+        Autocast is thread-local, so ``execute_traced_block`` enters it on this thread.
         """
         self.execution_ident = threading.current_thread().ident
 
-        # BackendRequestModel's override, not nnsight's RequestModel: it
-        # classifies every way this can fail into a caller-facing RequestError,
-        # so there is nothing to catch here.
+        # BackendRequestModel's override, not nnsight's: it classifies every way this
+        # can fail into a caller-facing RequestError, so there is nothing to catch here.
         tracer, deserialize_ms = prepare_traced_block(
             self.model,
             request.payload,
@@ -371,10 +359,7 @@ class BaseModelDeployment:
         return buffer.getvalue(), deserialize_ms
 
     def commit(self) -> None:
-        """The block is built and is about to run. Nothing to do here.
-
-        See the tensor-parallel actor, which releases its other ranks from here.
-        """
+        """Runs between build and run; the TP actor releases its ranks here."""
 
     @contextlib.contextmanager
     def execution_scope(self, request: "BackendRequestModel"):
@@ -449,20 +434,14 @@ class BaseModelDeployment:
         )
 
     async def cancel(self, reason: Optional[str] = None) -> None:
-        """Request cancellation of the in-flight execution, if any.
-
-        ``reason`` tells run() how to treat the request: see
-        :data:`KILL_REASON_PREEMPTED`.
-        """
+        """Request cancellation of the in-flight execution, if any (``reason``: see
+        :data:`KILL_REASON_PREEMPTED`)."""
         if self.execution_ident is not None:
             self.kill_reason = reason
             self.kill_switch.set()
 
     def restart(self) -> None:
-        """Kill this actor and let Ray restart it with a fresh CUDA context.
-
-        ``max_restarts=-1`` means Ray brings the replica back and it reloads the model.
-        """
+        """Kill this actor and let Ray restart it with a fresh CUDA context."""
         logger.warning(f"Restarting model actor for {self.model_key}")
         ray.kill(self.runtime_context.current_actor, no_restart=False)
 

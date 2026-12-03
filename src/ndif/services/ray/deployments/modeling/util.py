@@ -101,12 +101,9 @@ def run_on_own_thread(fn: Callable[[], Any], name: str) -> "asyncio.Future":
     Use it for any work ``kill_thread`` may target. Cancelling the future
     abandons the thread; it does not stop it.
 
-    An injected exception can land after ``fn`` has returned (a sandboxed
-    interrupt unblocks the host thread before injecting). On a pooled thread
-    (``asyncio.to_thread``) it would fire in the next request's work item,
-    outside its ``try``, killing the thread and leaving that request's future
-    unresolved, which wedges the replica. On a thread of its own it lands
-    inside ``fn`` or, once the thread has exited, nowhere.
+    An injected exception can land after ``fn`` returns. On a pooled thread it would
+    fire in the next request's work item and wedge the replica; on a thread of its
+    own it lands inside ``fn`` or, once the thread has exited, nowhere.
     """
     loop = asyncio.get_running_loop()
     future = loop.create_future()
@@ -135,9 +132,9 @@ def run_on_own_thread(fn: Callable[[], Any], name: str) -> "asyncio.Future":
 def set_default_gpu(gpu_mem_bytes_by_id: Dict[int, int]) -> None:
     """Pin the process's default CUDA device to the first assigned GPU.
 
-    Must run before any other CUDA call: the CUDA context is created
-    on the current device, so without this it lands on cuda:0 rather than on a
-    GPU this replica was actually assigned.
+    Must run before any other CUDA call: the CUDA context is created on the
+    current device, so without this it lands on cuda:0 rather than on a GPU this
+    replica was actually assigned.
     """
     if not gpu_mem_bytes_by_id:
         return
@@ -153,11 +150,11 @@ def redispatch(module, device_map: Dict[str, Any]) -> None:
     accelerate's wrapper also uses (``run_body`` calls the ``_hf_hook`` itself).
     Both steps of a re-dispatch overwrite it: ``remove_hook_from_module`` writes
     ``_old_forward`` back, and ``dispatch_model`` wraps that. Left like that, the
-    model runs uninstrumented and every trace raises ``OutOfOrderError``.
-    So the slots are saved first and written back after the new hooks are on;
-    restoring before ``dispatch_model`` would have accelerate wrap the controller
-    and run its hook twice. By value rather than by nnsight type, so it holds for
-    whatever nnsight puts in the slot. The old hooks still have to come off, or
+    model runs uninstrumented and every trace raises ``OutOfOrderError``. So the
+    slots are saved first and written back after the new hooks are on; restoring
+    before ``dispatch_model`` would have accelerate wrap the controller and run its
+    hook twice. By value rather than by nnsight type, so it holds for whatever
+    nnsight puts in the slot. The old hooks still have to come off, or
     ``dispatch_model`` stacks a second set on them. ``skip_keys`` is what
     transformers passes on the initial load: a kwarg the hook must not move.
     """
@@ -259,10 +256,7 @@ def gpu_baselines(gpu_mem_bytes_by_id: Dict[int, int]) -> Dict[int, int]:
 
 
 def gpu_peaks(baselines: Dict[int, int]) -> Dict[int, Tuple[int, int]]:
-    """Read each device's peak allocation since ``gpu_baselines``.
-
-    Returns ``{gpu_id: (baseline_bytes, peak_bytes)}``.
-    """
+    """Read each device's peak allocation since ``gpu_baselines``."""
     per_device: Dict[int, Tuple[int, int]] = {}
     for gpu_id, baseline in baselines.items():
         try:
@@ -284,7 +278,6 @@ def is_oom(exception: BaseException) -> bool:
     return "CUDA out of memory" in str(exception)
 
 
-# The allocator says how much it could not give you, and on which card.
 _REFUSED = re.compile(r"Tried to allocate ([\d.]+)\s*([KMGT]?i?B)", re.IGNORECASE)
 _ON_DEVICE = re.compile(r"GPU (\d+)")
 _UNITS = {"B": 1, "KIB": 1024, "MIB": 1024**2, "GIB": 1024**3, "TIB": 1024**4}
@@ -312,15 +305,10 @@ def alloc_shortfall(
 ) -> "Dict[str, int] | None":
     """Of the allocation the allocator refused, the part that would not fit.
 
-    It answers "how much do I have to free", which the refused allocation's own
-    size does not. Reserved rather than allocated, because the cap is enforced
-    against what the allocator has reserved from the driver, not against what
-    tensors hold.
-
-    Taken from the message rather than from torch's OOM observer: the observer is
-    out-of-band state that fires on refusals torch then recovers from, so it has to
-    be cleared per request and can still hand a later failure someone else's
-    number.
+    Reserved rather than allocated, because the cap is enforced against what the
+    allocator has reserved from the driver, not against what tensors hold. Read
+    from the message, not torch's OOM observer, which also fires on refusals torch
+    recovers from.
 
     Approximate: the allocator frees cached blocks and retries before finally
     failing, so the reserved figure is a moving snapshot, and the message rounds.
@@ -388,7 +376,6 @@ def resolve_dtype(dtype: str) -> Any:
     """
     from nnsight.modeling.quantization import quantization
 
-    # nnsight owns the table, so a format added there is understood here.
     quantized = quantization(dtype)
     if quantized is not None:
         return resolve_dtype(quantized.compute_dtype)

@@ -21,19 +21,17 @@ def request_dtype(dtype):
     Autocasts tensors the user's code creates to the model's dtype, matching how
     the weights were loaded.
 
-    ``cache_enabled=False`` because this region spans the whole request, not one
-    forward pass. Autocast's cache keeps the half-precision copy it made of each
-    fp32 leaf that requires grad and reuses it for the rest of the region. A
-    block that creates parameters and steps an optimizer then runs every forward
-    after the first against the snapshot taken before the first
-    ``optimizer.step()``. Disabling the cache costs nothing here — the served
-    weights are already loaded in ``dtype``, so there is no weight cast to reuse.
+    ``cache_enabled=False`` (free: the weights are already in ``dtype``) because
+    this region spans the whole request, not one forward pass. Autocast's cache
+    keeps the half-precision copy it made of each fp32 leaf that requires grad and
+    reuses it for the rest of the region. A block that creates parameters and steps
+    an optimizer then runs every forward after the first against the snapshot taken
+    before the first ``optimizer.step()``.
 
-    Its own function because three places need the identical region and they are
-    in different processes: the in-process actor, a tensor-parallel shard, and the
-    sandbox host, which runs the forward on behalf of a runner whose own bracket
-    is in another process. Miss one and the same script computes different
-    numbers depending on where it happened to be scheduled.
+    Its own function because the in-process actor, the sandbox host (running the
+    forward for a runner in another process) and each tensor-parallel shard need
+    the identical region. Miss one and a script's numbers depend on where it runs,
+    and tensor-parallel ranks would reduce tensors of different dtypes.
     """
     autocast_enabled = torch.cuda.is_available() and dtype in (
         torch.float16,
