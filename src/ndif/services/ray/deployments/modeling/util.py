@@ -584,9 +584,6 @@ def cpu_pickle_module():
     import cloudpickle
     import torch
 
-    # torch.load never checks the CRC32 torch.save computes. Process-global.
-    torch.serialization.set_crc32_options(False)
-
     try:
         # Classes reconstructed *by value* register here as they are unpickled
         # (`_lookup_class_or_track`), which is exactly the set that arrived by

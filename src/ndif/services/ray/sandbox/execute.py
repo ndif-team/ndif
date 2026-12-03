@@ -86,6 +86,8 @@ def _run(link, blob: bytes, compress: bool, dtype: str, env: "dict | None" = Non
             # request was trusted.
             saved = execute_traced_block(tracer, resolve_dtype(dtype))
             buffer = io.BytesIO()
+            # torch.load never checks the CRC32, and this option is per thread.
+            torch.serialization.set_crc32_options(False)
             torch.save(saved, buffer, pickle_module=cpu_pickle_module(), pickle_protocol=4)
         except Exception as error:
             # Format the traceback here, where it's live: an exception loses its
