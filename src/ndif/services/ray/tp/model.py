@@ -389,17 +389,15 @@ class TPModelDeployment(BaseModelDeployment):
 
         return self.group.healthy
 
-    def format_error(self, exception: BaseException) -> "tuple[str, bool]":
+    def format_error(self, exception: BaseException) -> str:
         if isinstance(exception, AbortedError):
             # The user is told separately why the run was stopped (timeout or
-            # cancel); this is just how the thread found out. Not fatal — the
-            # ranks unwound together and the group is still usable.
-            return "Your job was stopped before it finished.", False
+            # cancel); this is just how the thread found out.
+            return "Your job was stopped before it finished."
         if isinstance(exception, ShardError):
             return (
                 "Your job could not be prepared on every GPU of this model:\n"
-                f"{exception}",
-                False,
+                f"{exception}"
             )
         return super().format_error(exception)
 

@@ -69,24 +69,6 @@ logger = logging.getLogger("ndif.modeling")
 # default of none, is treated as a genuine cancellation.
 KILL_REASON_PREEMPTED = "preempted"
 
-# CUDA errors that leave the process's CUDA context permanently broken — every
-# subsequent CUDA op raises — so the only recovery is restarting the process.
-# The last two are a GPU memory fault (Xid 48 in the kernel log): the driver
-# ends the CUDA context of the processes on that card. "unrecognized error code"
-# is what every later request on them raised.
-_UNRECOVERABLE_CUDA_ERRORS = (
-    "device-side assert triggered",
-    "an illegal memory access was encountered",
-    "unspecified launch failure",
-    "uncorrectable ECC error encountered",
-    "unrecognized error code",
-)
-
-
-def _is_unrecoverable_cuda_error(exception: BaseException) -> bool:
-    message = str(exception)
-    return any(marker in message for marker in _UNRECOVERABLE_CUDA_ERRORS)
-
 
 class BaseModelDeploymentArgs(BaseModel):
     """Constructor arguments the controller passes to a model actor.
@@ -344,7 +326,6 @@ class BaseModelDeployment:
         # (A no-op for a subclass that deserializes out-of-process.)
         scope = block_scope()
         scope.__enter__()
-        fatal = False
         url = None
         # The result itself, when it is going back over the socket rather than
         # through the object store. Mutually exclusive with `url`.
@@ -476,7 +457,7 @@ class BaseModelDeployment:
                 raise CachedActorError(
                     f"Model actor {self.model_key} was cached (WARM) mid-execution."
                 ) from exception
-            message, fatal = self.format_error(exception)
+            message = self.format_error(exception)
             request.respond(
                 Status.ERROR,
                 message,
@@ -492,7 +473,6 @@ class BaseModelDeployment:
                 "error",
                 elapsed_ms(exec_started),
                 exception=exception,
-                fatal=fatal,
             )
             return
         finally:
@@ -505,10 +485,11 @@ class BaseModelDeployment:
             # cleanup cannot collect them and the next request starts with that
             # memory still allocated.
             job = done = pending = None
-            if fatal:
-                self.restart()
-            else:
+            # cleanup's synchronize raises once the CUDA context is broken.
+            try:
                 self.cleanup()
+            except torch.AcceleratorError:
+                self.restart()
 
         # A pickled response carries the bytes themselves; a JSON one carries a
         # url to fetch them from. `pickled` is what tells /subscribe to forward
@@ -600,23 +581,20 @@ class BaseModelDeployment:
         """Interrupt the in-flight execution thread (best-effort; see kill_thread)."""
         kill_thread(self.execution_ident)
 
-    def format_error(self, exception: BaseException) -> "tuple[str, bool]":
-        """Format an execution failure for the client, and whether it's fatal.
+    def format_error(self, exception: BaseException) -> str:
+        """Format an execution failure for the client.
 
         Drops nnsight internals (clean_traceback) and this actor's own wrapper
-        frames, leaving the user's code, and flags an unrecoverable CUDA error so
-        run() restarts the replica.
+        frames, leaving the user's code.
         """
         # A rejected request (unreadable payload, architecture mismatch) has no
-        # user frames to show — report the sentence it already carries. Not
-        # fatal: the request is unusable, the actor is fine.
+        # user frames to show — report the sentence it already carries.
         if isinstance(exception, RequestError):
-            return str(exception), False
+            return str(exception)
 
         tb = clean_traceback(exception.__traceback__)
         tb = filter_traceback(tb, lambda frame: frame.f_code.co_filename != __file__)
-        message = "".join(traceback.format_exception(type(exception), exception, tb))
-        return message, _is_unrecoverable_cuda_error(exception)
+        return "".join(traceback.format_exception(type(exception), exception, tb))
 
     def error_name(self, exception: BaseException) -> str:
         """The name a failure is recorded under (``error_type`` in telemetry).
@@ -638,7 +616,6 @@ class BaseModelDeployment:
         exec_ms: Optional[float],
         *,
         exception: Optional[BaseException] = None,
-        fatal: bool = False,
         deserialize_ms: Optional[float] = None,
         upload_ms: Optional[float] = None,
     ) -> None:
@@ -682,7 +659,7 @@ class BaseModelDeployment:
                 api_key=request.api_key, email=request.email,
                 stage="running",
                 error_type=self.error_name(exception) if exception else "error",
-                fatal=fatal, exec_ms=exec_ms,
+                exec_ms=exec_ms,
             )
         ExecutionTimeMetric.update(
             model_key=self.model_key, replica_id=self.replica_id,
@@ -716,7 +693,13 @@ class BaseModelDeployment:
         device-side assert poisons the context for every later op). ``max_restarts=-1``
         means Ray brings the replica back and it reloads the model.
         """
+        from .....common.providers.influx import InfluxProvider
+        from .....common.providers.loki import LokiProvider
+
         logger.warning(f"Restarting model actor for {self.model_key}")
+        # ray.kill skips atexit handlers, so send what the sinks still hold first.
+        InfluxProvider.disconnect()
+        LokiProvider.disconnect()
         ray.kill(self.runtime_context.current_actor, no_restart=False)
 
     def cleanup(self) -> None:
