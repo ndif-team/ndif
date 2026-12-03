@@ -554,7 +554,7 @@ class BaseModelDeployment:
         saved = execute_traced_block(tracer, self.dtype)
 
         buffer = io.BytesIO()
-        torch.save(saved, buffer, pickle_module=cpu_pickle_module())
+        torch.save(saved, buffer, pickle_module=cpu_pickle_module(), pickle_protocol=4)
         return buffer.getvalue(), deserialize_ms
 
     def commit(self) -> None:
