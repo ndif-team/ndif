@@ -21,6 +21,8 @@ import socket
 import sys
 from typing import Any, Dict
 
+from .telemetry import stamp
+
 # Resolved once per process; attached to every shipped record so multi-node
 # deployments can tell which machine emitted a log.
 HOSTNAME = socket.gethostname()
@@ -136,6 +138,7 @@ def configure_console(name: str = "ndif") -> None:
 
     handler = logging.StreamHandler(stream=sys.stdout)
     handler.setFormatter(ConsoleFormatter())
+    handler.addFilter(stamp)
     handler.setLevel(level_no)
     handler._ndif_console = True  # type: ignore[attr-defined]
     logger.addHandler(handler)
