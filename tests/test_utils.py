@@ -8,12 +8,10 @@ class per helper; add a class alongside as helpers grow.
 from __future__ import annotations
 
 import asyncio
-import collections
 import io
 import socket
 import sys
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -415,71 +413,47 @@ class TestRunOnOwnThread:
 class TestLogStream:
     """What a request's redirected stdout sends its user as LOG responses.
 
-    The request thread is the test's own unless a test starts one; ``respond``
-    records what would be published, on the event loop's thread.
+    The request thread is the test's own; ``respond`` records what would be
+    published.
     """
 
     @staticmethod
-    def stream(ident=None, respond=None):
+    def stream():
         published = []
-        own = threading.get_ident()
-        request = SimpleNamespace(
-            respond=respond or (lambda status, text: published.append(text))
-        )
-        return published, LogStream(request, ident or (lambda: own), collections.deque())
+        request = SimpleNamespace(respond=lambda status, text: published.append(text))
+        ident = threading.get_ident()
+        return published, LogStream(request, lambda: ident)
 
     def test_another_threads_prints_go_to_the_actor_log(self, monkeypatch):
         actor_log = io.StringIO()
         monkeypatch.setattr(sys, "__stdout__", actor_log)
+        published, stream = self.stream()
 
-        async def scenario():
-            published, stream = self.stream()
-            other = threading.Thread(target=stream.write, args=("theirs\n",))
-            other.start()
-            other.join()
-            stream.write("mine\n")
-            stream.close()
-            return published
+        other = threading.Thread(target=stream.write, args=("theirs\n",))
+        other.start()
+        other.join()
+        stream.write("mine\n")
+        stream.flush()
 
-        assert asyncio.run(scenario()) == ["mine"]
+        assert published == ["mine"]
         assert actor_log.getvalue() == "theirs\n"
 
-    def test_lines_printed_during_a_publish_go_in_the_next_one(self):
-        """Many prints cost few round trips, and none waits for the block to end."""
-        published = []
+    def test_one_write_of_many_lines_is_one_log(self):
+        published, stream = self.stream()
+        lines = [str(i) for i in range(50_000)]
 
-        def respond(status, text):
-            time.sleep(0.01)  # a Redis round trip, on the loop's thread
-            published.append(text)
+        stream.write("\n".join(lines) + "\n")
 
-        async def scenario():
-            go = threading.Event()
+        assert published == ["\n".join(lines)]
 
-            def block():
-                for i in range(1000):
-                    stream.write(f"{i}\n")
-                go.wait(5)
+    def test_a_carriage_return_leaves_the_text_a_terminal_shows(self):
+        published, stream = self.stream()
 
-            thread = threading.Thread(target=block, daemon=True)
-            _, stream = self.stream(lambda: thread.ident, respond)
-            thread.start()
-            while sum(text.count("\n") + 1 for text in published) < 1000:
-                await asyncio.sleep(0.01)
-            go.set()
-            thread.join()
+        stream.write("line1\r\n")
+        for step in range(2):  # how tqdm redraws its bar
+            stream.write(f"\rstep {step}")
+            stream.flush()
+        stream.write("50%\r")
+        stream.flush()
 
-        asyncio.run(asyncio.wait_for(scenario(), timeout=5))
-        assert "\n".join(published) == "\n".join(map(str, range(1000)))
-        assert len(published) < 100
-
-    def test_a_line_redrawn_with_a_carriage_return_sends_its_final_text(self):
-        async def scenario():
-            published, stream = self.stream()
-            for step in range(3):  # how tqdm redraws its bar
-                stream.write(f"\rstep {step}")
-                stream.flush()
-            stream.write("\n")
-            stream.close()
-            return published
-
-        assert asyncio.run(scenario()) == ["step 2"]
+        assert published == ["line1", "step 0", "step 1", "50%"]

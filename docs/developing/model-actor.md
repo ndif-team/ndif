@@ -182,7 +182,7 @@ sequenceDiagram
     R->>T: run_on_own_thread execute, raced vs timeout and kill_switch
     T->>T: RequestModel.deserialize payload
     T->>M: tracer.execute — interleaved forward pass
-    T-->>C: respond LOG per printed line
+    T-->>C: respond LOG with printed lines
     T-->>R: torch.save blob, deserialize_ms
     R->>R: prepare_result — compress, meter
     alt blob over the socket cap, or no session_id
@@ -275,8 +275,8 @@ resident weights (`max_mem_by_gpu`, `max_mem_pct_by_gpu`, `max_memory_usage`), a
 when the CUDA allocator refused an allocation, `alloc_shortfall_by_gpu`.
 
 `LOG` comes from `BaseModelDeployment.execution_scope`, which redirects both
-`sys.stdout` and `sys.stderr` to separate `LogStream`s (`src/ndif/services/ray/deployments/modeling/util.py`), whose complete
-lines the event loop publishes, all that are waiting as one `LOG` — so a `warnings.warn` in the user's block reaches the user.
+`sys.stdout` and `sys.stderr` to separate `LogStream`s (`src/ndif/services/ray/deployments/modeling/util.py`) — so a
+`warnings.warn` in the user's block reaches the user.
 The redirect is installed on the event-loop thread, since both streams are
 process-global and the restore must not run on the thread `interrupt()` kills. The
 sandbox actor uses it only for trusted requests; an untrusted runner forwards its

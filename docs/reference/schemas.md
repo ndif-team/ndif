@@ -126,7 +126,7 @@ it serializes as its own name (`"COMPLETED"`).
 | `RUNNING` | `BaseModelDeployment.run` | The actor has started executing the block. | once per dispatch |
 | `COMPLETED` | `BaseModelDeployment.run` | Done; `data` carries the result or a URL to it. | **terminal** |
 | `ERROR` | many (below) | Failed, cancelled, timed out, or killed; `description` carries the message. | **terminal** |
-| `LOG` | `LogStream.send` (`src/ndif/services/ray/deployments/modeling/util.py`); in the sandbox, a `Print` message through the `on_log` callback of `SandboxDriver` | Lines of the user's `print()` output, joined with `\n` (from the sandbox, one line). Not a lifecycle stage. | **out-of-band, many per run** |
+| `LOG` | `LogStream.write` (`src/ndif/services/ray/deployments/modeling/util.py`); in the sandbox, a `Print` message through the `on_log` callback of `SandboxDriver` | Lines of the user's `print()` output. Not a lifecycle stage. | **out-of-band, many per run** |
 
 `ERROR` comes from the actor (an exception via `format_error`, or the execution
 timeout — both in `BaseModelDeployment.run`); from the

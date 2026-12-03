@@ -8,7 +8,6 @@ against the model in-process.
 """
 
 import asyncio
-import collections
 import contextlib
 import gc
 import io
@@ -579,21 +578,17 @@ class BaseModelDeployment:
         server-side is a caveat nobody reads.
 
         Two streams, not one: each buffers a partial line until its newline, so
-        sharing an instance would interleave half-written output from both. They
-        share one queue of complete lines, so the user gets them in the order
-        they were written. Closing both here, before ``run`` sends its terminal
-        response, sends whatever the event loop has not.
+        sharing an instance would interleave half-written output from both.
         """
-        lines = collections.deque()
-        out_stream = LogStream(request, lambda: self.execution_ident, lines)
-        err_stream = LogStream(request, lambda: self.execution_ident, lines)
+        out_stream = LogStream(request, lambda: self.execution_ident)
+        err_stream = LogStream(request, lambda: self.execution_ident)
         try:
             with contextlib.redirect_stdout(out_stream):
                 with contextlib.redirect_stderr(err_stream):
                     yield
         finally:
-            out_stream.close()
-            err_stream.close()
+            out_stream.flush()
+            err_stream.flush()
 
     def interrupt(self) -> None:
         """Interrupt the in-flight execution thread (best-effort; see kill_thread)."""

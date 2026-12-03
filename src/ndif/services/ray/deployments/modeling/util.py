@@ -5,7 +5,6 @@ support the model actor when it loads weights onto its assigned GPUs.
 """
 
 import asyncio
-import collections
 import logging
 import os
 import re
@@ -23,54 +22,39 @@ class LogStream:
     """A stdout stand-in that streams the request thread's prints back as LOG
     responses.
 
-    Complete lines go into ``lines``, and the event loop publishes every line
-    waiting there as one LOG, so a print costs the block no Redis round trip
-    and is still sent at once. A line keeps only its text after the last
-    ``\\r``, so a progress bar arrives as its final state. A partial line waits
-    for its newline or for ``close``. Writes from any thread but the one
-    ``ident()`` names go to the actor's own stdout.
+    Buffers partial writes and emits one LOG response per write that completes
+    lines, its lines joined, so the client's status display renders them as
+    they happen. ``flush`` drains any trailing text without a newline. What is
+    sent keeps only the text after a line's last ``\\r``, not counting one that
+    ends it. Writes from any thread but the one ``ident()`` names go to the
+    actor's own stdout.
     """
 
     def __init__(
-        self,
-        request: "BackendRequestModel",
-        ident: Callable[[], Optional[int]],
-        lines: "collections.deque[str]",
+        self, request: "BackendRequestModel", ident: Callable[[], Optional[int]]
     ) -> None:
         from nnsight.schema.response import Status
 
         self._request = request
         self._status = Status.LOG
         self._ident = ident
-        self._lines = lines
-        self._loop = asyncio.get_running_loop()
         self._buffer = ""
 
     def write(self, text: str) -> int:
         if threading.get_ident() != self._ident():
             return sys.__stdout__.write(text)
-        *lines, tail = (self._buffer + text).split("\n")
-        self._buffer = tail.rsplit("\r", 1)[-1]
+        *lines, self._buffer = (self._buffer + text).split("\n")
         if lines:
-            self._lines.extend(line.rsplit("\r", 1)[-1] for line in lines)
-            self._loop.call_soon_threadsafe(self.send)
+            shown = (line.rstrip("\r").rsplit("\r", 1)[-1] for line in lines)
+            self._request.respond(self._status, "\n".join(shown))
         return len(text)
 
     def flush(self) -> None:
-        """Nothing: a partial line waits for its newline (tqdm flushes every redraw)."""
-
-    def send(self) -> None:
-        """Publish every line waiting as one LOG. Runs on the event loop."""
-        lines = [self._lines.popleft() for _ in range(len(self._lines))]
-        if lines:
-            self._request.respond(self._status, "\n".join(lines))
-
-    def close(self) -> None:
-        """Send what is left, a partial last line included."""
         if self._buffer:
-            self._lines.append(self._buffer)
+            self._request.respond(
+                self._status, self._buffer.rstrip("\r").rsplit("\r", 1)[-1]
+            )
             self._buffer = ""
-        self.send()
 
 
 def _downloaded(repo_dir: str) -> bool:
