@@ -824,7 +824,7 @@ class TestRemoteOOM:
         assert all(0 < value <= self.HOG_BYTES for value in short.values())
 
     def test_an_ordinary_failure_carries_no_memory_shortfall(self, model):
-        # The observer fires on OOM events torch recovers from too, so a failure
+        # The tests above leave a refusal on the server, so a failure
         # that isn't an OOM must not inherit a stale one.
         from nnsight.intervention.backends.remote import RemoteError
 

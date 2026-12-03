@@ -7,7 +7,6 @@ support the model actor when it loads weights onto its assigned GPUs.
 import asyncio
 import logging
 import os
-import re
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Dict, Tuple
 
@@ -285,14 +284,16 @@ def verify_device_placement(model: Any, gpu_ids: Any) -> None:
 
 
 def gpu_baselines(gpu_mem_bytes_by_id: Dict[int, int]) -> Dict[int, int]:
-    """Reset each assigned GPU's peak-allocation counter and snapshot the current
-    allocation, so a request's own footprint can be read afterward.
+    """Reset each assigned GPU's peak-allocation counter, forget earlier refusals
+    and snapshot the current allocation, so a request's own footprint can be
+    read afterward.
 
     Called just before a request executes; pair with ``gpu_peaks``. Best-effort —
     a device that errors is simply left out of the result.
     """
     import torch
 
+    _REFUSALS.clear()
     baselines: Dict[int, int] = {}
     for gpu_id in gpu_mem_bytes_by_id:
         try:
@@ -340,89 +341,52 @@ def is_oom(exception: BaseException) -> bool:
     return "CUDA out of memory" in str(exception)
 
 
-# The allocator says how much it could not give you, and on which card. Both are
-# rounded to two decimals in whatever unit reads best, which costs a few KB of
-# precision on a multi-GB figure and nothing that matters.
-_REFUSED = re.compile(r"Tried to allocate ([\d.]+)\s*([KMGT]?i?B)", re.IGNORECASE)
-_ON_DEVICE = re.compile(r"GPU (\d+)")
-_UNITS = {"B": 1, "KIB": 1024, "MIB": 1024**2, "GIB": 1024**3, "TIB": 1024**4}
+# What the CUDA allocator refused in this process since `gpu_baselines`:
+# {gpu_id: (requested, allowed, reserved)}.
+_REFUSALS: Dict[int, Tuple[int, int, int]] = {}
 
 
-def _refused_allocation(message: str) -> "Tuple[int | None, int] | None":
-    """``(device, bytes)`` of the allocation the allocator turned down.
+def watch_refusals() -> None:
+    """Record every allocation the CUDA allocator refuses in this process.
 
-    ``device`` is ``None`` when the message names no GPU. ``None`` overall when
-    the message isn't one of torch's refusals at all.
+    torch calls the observer once per out-of-memory error it raises, after it
+    has released its cache and retried, so the reserved bytes read here are the
+    ones the refusal was measured against. Attaching starts CUDA, so call it
+    after ``set_default_gpu``.
     """
-    refused = _REFUSED.search(message)
-    if refused is None:
-        return None
+    import torch
 
-    scale = _UNITS.get(refused.group(2).upper())
-    if scale is None:
-        return None
+    def observe(device: int, requested: int, allowed: int, free: int) -> None:
+        _REFUSALS[device] = (requested, allowed, torch.cuda.memory_reserved(device))
 
-    on_device = _ON_DEVICE.search(message)
-    return (
-        int(on_device.group(1)) if on_device else None,
-        int(float(refused.group(1)) * scale),
-    )
+    torch._C._cuda_attach_out_of_memory_observer(observe)
 
 
-def alloc_shortfall(
-    exception: BaseException, gpu_mem_bytes_by_id: Dict[int, int]
-) -> "Dict[str, int] | None":
+def alloc_shortfall() -> "Dict[str, int] | None":
     """Of the allocation the allocator refused, the part that would not fit.
 
     ``{gpu_id: bytes}``, keyed like ``max_mem_by_gpu`` and with string keys for
     the same reason -- a response crosses the wire as JSON or as ``torch.save``
     bytes, and only JSON stringifies dict keys.
 
-    ``requested - (budget - reserved)``: the part of the refused allocation that
+    ``requested - (allowed - reserved)``: the part of the refused allocation that
     would not fit in what was left of this actor's assignment. It answers "how
     much do I have to free", which the refused allocation's own size does not --
     asking for 2 GB with 1.9 GB free and asking for it with nothing free are the
     same number and completely different problems.
 
-    Only the requested size is read from the exception; the budget is this
-    actor's own and the reserved figure comes from torch. Reserved rather than
-    allocated, because the cap is enforced against what the allocator has
-    *reserved* from the driver, not against what tensors hold.
+    All three figures are torch's, recorded by ``watch_refusals``. Reserved
+    rather than allocated, because the cap is enforced against what the
+    allocator has *reserved* from the driver, not against what tensors hold.
 
-    Taken from the message rather than from torch's OOM observer deliberately.
-    The observer reports exact integers, but it is out-of-band state that fires
-    on refusals torch then recovers from, so it has to be cleared per request and
-    can still hand a later failure someone else's number. The message cannot
-    desynchronize: it belongs to the exception being reported.
-
-    Approximate by nature -- the allocator frees cached blocks and retries before
-    finally failing, so the reserved figure is a moving snapshot, and the message
-    rounds. ``None`` when this wasn't a refusal, when the card can't be
-    identified, or when there is nothing to compare against.
+    ``None`` when this process refused nothing since ``gpu_baselines``: an
+    out-of-memory error raised in another process, such as the sandbox runner,
+    has no figures here.
     """
-    import torch
-
-    refusal = _refused_allocation(str(exception))
-    if refusal is None:
-        return None
-
-    device, requested = refusal
-    if device is None:
-        # No GPU named. Unambiguous only when this actor holds exactly one.
-        if len(gpu_mem_bytes_by_id) != 1:
-            return None
-        device = next(iter(gpu_mem_bytes_by_id))
-
-    budget = gpu_mem_bytes_by_id.get(device)
-    if budget is None:
-        return None
-
-    try:
-        reserved = torch.cuda.max_memory_reserved(device)
-    except Exception:
-        return None
-
-    return {str(device): max(requested - (budget - reserved), 0)}
+    return {
+        str(device): max(requested - (allowed - reserved), 0)
+        for device, (requested, allowed, reserved) in _REFUSALS.items()
+    } or None
 
 
 def request_meta(
@@ -489,9 +453,7 @@ def request_meta(
     # Only on an out-of-memory failure: the key is absent on every other
     # outcome, so its presence is itself the signal.
     if exception is not None and is_oom(exception):
-        meta["alloc_shortfall_by_gpu"] = alloc_shortfall(
-            exception, gpu_mem_bytes_by_id
-        )
+        meta["alloc_shortfall_by_gpu"] = alloc_shortfall()
 
     return meta
 

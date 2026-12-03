@@ -55,6 +55,7 @@ from .util import (
     set_default_gpu,
     set_process_limits,
     verify_device_placement,
+    watch_refusals,
 )
 
 if TYPE_CHECKING:
@@ -174,6 +175,7 @@ class BaseModelDeployment:
         self.runtime_context = ray.get_runtime_context()
 
         self.model = self.load_from_disk()
+        watch_refusals()
         # Move the loaded model's objects (hundreds of thousands) out of the
         # collector's reach so the full gc.collect in cleanup() no longer scans
         # them on every request. Nothing per-request exists yet, so nothing
