@@ -61,7 +61,7 @@ rows are identical with `env` in the name and `NDIF_ENV_TTL_S` (default **300s**
 
 | Channel | Type | Published by | Subscribed by | TTL | Carries |
 |---|---|---|---|---|---|
-| `{session_id}` | Pub/sub channel | `src/ndif/common/schema/request.py` `BackendRequestModel.respond` / `arespond` — called by the queue's processor and replica workers, `Dispatcher.kill`, the model actor (`BaseModelDeployment.run`), `LogStream.write` (`src/ndif/services/ray/deployments/modeling/util.py`), and in the sandboxed path the `on_log` callback `SandboxModelDeployment.run_in_runner` hands `SandboxDriver` | The API's `/subscribe` websocket (`src/ndif/services/api/app.py` `subscribe`), on the bytes client, forwarding each message | n/a | A JSON `BackendResponseModel` (text frame), or for a COMPLETED response carrying the result itself (blob at most `ObjectStoreProvider.max_socket_result_bytes`) the notice `\x00result:{request_id}`; `/subscribe` `GETDEL`s that key and sends the response's `torch.save` bytes as a binary frame |
+| `{session_id}` | Pub/sub channel | `src/ndif/common/schema/request.py` `BackendRequestModel.respond` / `arespond` — called by the queue's processor and replica workers, `Dispatcher.kill`, the model actor (`BaseModelDeployment.run`), `LogStream.send` (`src/ndif/services/ray/deployments/modeling/util.py`), and in the sandboxed path the `on_log` callback `SandboxModelDeployment.run_in_runner` hands `SandboxDriver` | The API's `/subscribe` websocket (`src/ndif/services/api/app.py` `subscribe`), on the bytes client, forwarding each message | n/a | A JSON `BackendResponseModel` (text frame), or for a COMPLETED response carrying the result itself (blob at most `ObjectStoreProvider.max_socket_result_bytes`) the notice `\x00result:{request_id}`; `/subscribe` `GETDEL`s that key and sends the response's `torch.save` bytes as a binary frame |
 
 The inline result does not cross pub/sub: it is stored under `result:{request_id}`
 and the channel carries only its notice.
@@ -73,8 +73,8 @@ so the channel is live before any status can be published — pub/sub has no rep
 **What is published:** `QUEUED`, `RUNNING`, `COMPLETED`/`ERROR` and the other
 transitions — but not `RECEIVED`, which is only the HTTP response to
 `POST /request` (`create_request` builds it with `response`, not `respond`) —
-plus one `Status.LOG` message per line the user's code prints. A chatty block
-therefore produces hundreds of publishes on one channel.
+plus `Status.LOG` messages carrying what the user's code prints. A chatty block
+therefore produces many publishes on one channel.
 
 A request with **no** `session_id` (non-blocking submit) has no channel: its latest
 non-LOG response goes to the object store as JSON instead (see below), so its prints

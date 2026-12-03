@@ -126,7 +126,7 @@ it serializes as its own name (`"COMPLETED"`).
 | `RUNNING` | `BaseModelDeployment.run` | The actor has started executing the block. | once per dispatch |
 | `COMPLETED` | `BaseModelDeployment.run` | Done; `data` carries the result or a URL to it. | **terminal** |
 | `ERROR` | many (below) | Failed, cancelled, timed out, or killed; `description` carries the message. | **terminal** |
-| `LOG` | `LogStream.write` (`src/ndif/services/ray/deployments/modeling/util.py`); in the sandbox, a `Print` message through the `on_log` callback of `SandboxDriver` | One line of the user's `print()` output. Not a lifecycle stage. | **out-of-band, many per run** |
+| `LOG` | `LogStream.send` (`src/ndif/services/ray/deployments/modeling/util.py`); in the sandbox, a `Print` message through the `on_log` callback of `SandboxDriver` | Lines of the user's `print()` output, joined with `\n` (from the sandbox, one line). Not a lifecycle stage. | **out-of-band, many per run** |
 
 `ERROR` comes from the actor (an exception via `format_error`, or the execution
 timeout — both in `BaseModelDeployment.run`); from the
@@ -153,7 +153,7 @@ what an unmodified client parses.
 |---|---|---|---|
 | `id` | `str` | *(required)* | The request id this update belongs to. |
 | `status` | `Status` | *(required)* | Lifecycle position (above). |
-| `description` | `str` | `""` | Human-readable detail — queue position, error message, or one line of `print` output for `LOG`. |
+| `description` | `str` | `""` | Human-readable detail — queue position, error message, or lines of `print` output for `LOG`. |
 | `data` | `Optional[Any]` | `None` | Only on `COMPLETED`: the result itself (on a response sent as `torch.save` bytes) when it fits under `ObjectStoreProvider.max_socket_result_bytes` and the job is blocking, otherwise a presigned GET URL for `{id}.pt` (`BaseModelDeployment.upload_bytes`). The cap lives in [status-and-results.md](../concepts/status-and-results.md). |
 | `meta` | `Optional[dict]` | `None` | What the run cost, on `COMPLETED` **and** on the actor's `ERROR` responses (`src/ndif/services/ray/deployments/modeling/util.py` `request_meta`): `runtime` (wall-clock seconds), `max_mem_by_gpu` / `max_mem_pct_by_gpu` (bytes above the resident weights, and that against the headroom the request had), `max_memory_usage` (the worst device), and, only on an out-of-memory failure, `alloc_shortfall_by_gpu`. GPU keys are strings so the JSON and `torch.save` encodings agree. |
 

@@ -75,7 +75,7 @@ sequenceDiagram
     else untrusted
         M->>M: hand the blob to a fresh runner process; drive the forward pass over a socket
     end
-    M->>R: PUBLISH LOG (per print line)
+    M->>R: PUBLISH LOG (printed lines)
     alt result under the inline cap, and session_id
         M->>R: PUBLISH COMPLETED carrying the blob itself
         R-->>C: COMPLETED (binary frame via A's websocket)
@@ -154,7 +154,7 @@ here.
 if its weights are on CPU (WARM), publishes `RUNNING`, applies `request.env` to
 the model, and runs `execute` on a worker thread raced against
 `execution_timeout` and a cancel event. `print()` (and stderr) inside the block
-becomes `LOG` responses, one per line. `run` is a template — where `execute`
+becomes `LOG` responses. `run` is a template — where `execute`
 actually runs the block is the fork below.
 
 **8a. The trusted fork.** The deployed actor class is
