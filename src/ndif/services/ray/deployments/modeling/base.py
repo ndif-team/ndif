@@ -747,10 +747,10 @@ class BaseModelDeployment:
         one was taken.
         """
         # Match the request's compression so the client decompresses correctly.
-        # zstd level 3: near-lz4 speed with a better ratio — a good balance for
+        # zstd level 1: near-lz4 speed with a better ratio — a good balance for
         # the large tensor blobs here (the client unzips under request.compress).
         if request.compress:
-            data = zstandard.ZstdCompressor(level=3).compress(data)
+            data = zstandard.ZstdCompressor(level=1).compress(data)
 
         RequestResponseSizeMetric.update(
             model_key=self.model_key,

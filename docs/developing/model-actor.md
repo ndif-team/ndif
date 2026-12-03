@@ -314,7 +314,7 @@ that fails while the model is on a later card leaves that card's kernels queued,
 freeing their memory under them is an illegal memory access that fails the next
 request.
 
-`BaseModelDeployment.prepare_result` zstd-compresses (level 3) when
+`BaseModelDeployment.prepare_result` zstd-compresses (level 1) when
 `request.compress` is set and meters the size. The blob then takes one of two routes
 back, decided against the inline cap, `ObjectStoreProvider.max_socket_result_bytes`
 (`NDIF_MAX_SOCKET_RESULT_BYTES`, 8 MiB by default): under the cap, and with a
