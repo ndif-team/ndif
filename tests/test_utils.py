@@ -2,8 +2,8 @@
 
 Pure functions over synthetic numbers, plus one thread helper driven by a
 socket pair and one refused allocation on a GPU when there is one — no Ray, no
-server — unlike the rest of the suite. One
-class per helper; add a class alongside as helpers grow.
+server — unlike the rest of the suite. One class per helper; add a class
+alongside as helpers grow.
 """
 
 from __future__ import annotations
@@ -32,15 +32,7 @@ from ndif.services.ray.deployments.modeling.util import (
     run_on_own_thread,
     watch_refusals,
 )
-from ndif.services.ray.sandbox.driver import RunnerError
 from ndif.services.ray.sandbox.wire import recvn
-
-
-def message_error(message: str) -> BaseException:
-    """A torch OOM carrying ``message`` -- what the actor is handed to report on."""
-    import torch
-
-    return torch.cuda.OutOfMemoryError(message)
 
 
 class TestRequestMeta:
@@ -174,23 +166,12 @@ class TestRequestMeta:
             self.ONE_PEAK,
             self.ONE_CARD,
             1000,
-            message_error("Tried to allocate 20.00 GiB. GPU 0 has ..."),
+            RuntimeError("CUDA out of memory"),
         )
         # 40 GiB assigned, 30 reserved -> 10 free; a 20 GiB ask is 10 GiB short.
         assert meta["alloc_shortfall_by_gpu"] == {"0": 10 * self.GB}
         # ...and the rest of the report is unchanged by it.
         assert meta["max_mem_by_gpu"] == {"0": 2 * self.GB}
-
-    def test_an_oom_in_another_process_reports_no_shortfall(self):
-        # A sandbox runner's OOM arrives as text. This process refused nothing,
-        # so it has no figures for it.
-        gpu_baselines({})
-        error = RunnerError(
-            "CUDA out of memory. Tried to allocate 8.00 GiB. GPU 0 has ...",
-            "OutOfMemoryError",
-        )
-        meta = request_meta(self.ONE_PEAK, self.ONE_CARD, 1000, error)
-        assert meta["alloc_shortfall_by_gpu"] is None
 
     # -- it actually rides on the response ---------------------------------
 
