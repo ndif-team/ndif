@@ -469,13 +469,8 @@ def request_meta(
     return meta
 
 
-def resolve_dtype(dtype: "str | Any | None") -> Any:
-    """Resolve a dtype name (e.g. ``"bfloat16"``), a ``torch.dtype``, or ``None``
-    to a concrete ``torch.dtype``.
-
-    ``None`` -> ``bfloat16``: the cluster's default and the dtype the controller's
-    evaluator estimates model size with, so the actor's load matches the memory
-    accounting that placed it.
+def resolve_dtype(dtype: str) -> Any:
+    """Resolve a dtype name (e.g. ``"bfloat16"``) to a concrete ``torch.dtype``.
 
     A quantization name (``"nf4"``, ``"int8"``, ...) resolves to what that format
     **computes** in, not to its storage width -- there is no ``torch.dtype`` for
@@ -485,11 +480,6 @@ def resolve_dtype(dtype: "str | Any | None") -> Any:
     which is what the loader is handed (see ``BaseModelDeployment.dtype_name``).
     """
     from nnsight.modeling.quantization import quantization
-
-    if dtype is None:
-        return torch.bfloat16
-    if isinstance(dtype, torch.dtype):
-        return dtype
 
     # nnsight owns the table, so a format added there is understood here without
     # a second list to keep in step.

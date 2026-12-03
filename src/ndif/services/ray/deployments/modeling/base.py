@@ -127,7 +127,7 @@ class BaseModelDeployment:
         # a quantization -- and is what user execution autocasts to and what the
         # sandbox runner is told, neither of which cares how the weights are
         # stored.
-        self.dtype_name = dtype or "bfloat16"
+        self.dtype_name = dtype
         self.dtype = resolve_dtype(dtype)
         self.model = None
         self.cached = False
