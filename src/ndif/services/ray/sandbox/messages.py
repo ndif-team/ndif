@@ -233,6 +233,18 @@ class Call(Control):
 
 
 @dataclass
+class Devices(Control):
+    """Where the parameters of the module at ``path`` are; the reply is its
+    ``(device, devices)``.
+
+    Sent as a park from inside a trace, and as a message of its own between
+    traces, where the host answers with a `Reply`.
+    """
+
+    path: str
+
+
+@dataclass
 class Observe(Control):
     """Watch the forward for a ``tracer.cache()``. Each value the cache keeps
     comes back as a `CacheHit`."""
