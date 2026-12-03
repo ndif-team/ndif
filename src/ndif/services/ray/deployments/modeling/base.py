@@ -49,7 +49,6 @@ from .util import (
     kill_thread,
     redispatch,
     request_meta,
-    reset_process_limits,
     resolve_dtype,
     run_on_own_thread,
     set_default_gpu,
@@ -239,9 +238,9 @@ class BaseModelDeployment:
         """Offload weights GPU->CPU (HOT->WARM), freeing the GPU memory.
 
         Cancels any in-flight execution first (we're about to move the weights
-        out from under it), moves the whole module to CPU in one pass, lifts the
-        per-GPU allocation caps (``from_cache`` re-applies them), then drops the
-        now-dangling CUDA allocations so the freed VRAM is returned to the driver.
+        out from under it), moves the whole module to CPU in one pass, then drops
+        the now-dangling CUDA allocations so the freed VRAM is returned to the
+        driver.
 
         The cancel is flagged ``PREEMPTED`` because the request it interrupts did
         nothing wrong: run() turns that into a ``CachedActorError`` so the queue
@@ -252,20 +251,29 @@ class BaseModelDeployment:
 
         self.model._module.to("cpu")
 
-        reset_process_limits(self.gpu_mem_bytes_by_id)
-
         torch.cuda.synchronize()
         gc.collect()
         torch.cuda.empty_cache()
 
         self.cached = True
 
+        # The controller books these cards as free; only cuBLAS's workspaces may stay.
+        for gpu_id in self.gpu_mem_bytes_by_id:
+            allocated = torch.cuda.memory_allocated(gpu_id)
+            if allocated > 256 * 2**20:
+                raise RuntimeError(
+                    f"GPU {gpu_id} still holds {allocated / 2**20:.0f} MiB after "
+                    "the weights moved to CPU"
+                )
+
     def from_cache(self, gpu_mem_bytes_by_id: Dict[int, int]) -> None:
         """Restore weights CPU->GPU (WARM->HOT) under the new GPU allocation.
 
         Re-applies the per-process memory caps for the (possibly reassigned)
-        GPUs, computes a balanced device map within that budget, and dispatches
-        the already-resident CPU weights onto those GPUs.
+        GPUs and moves the already-resident CPU weights onto them: a replica
+        loaded on one card and restored onto one moves with ``.to``, as
+        ``load_from_disk`` placed it; otherwise a balanced device map within
+        that budget is dispatched.
         """
         self.gpu_mem_bytes_by_id = gpu_mem_bytes_by_id
 
@@ -277,8 +285,15 @@ class BaseModelDeployment:
 
         module = self.model._module
 
-        device_map = _get_device_map(module, "balanced", max_memory, None)
-        redispatch(module, device_map)
+        gpu_ids = sorted(self.gpu_mem_bytes_by_id)
+        # A replica loaded across cards keeps accelerate's hooks until redispatch.
+        if len(gpu_ids) == 1 and not hasattr(module, "hf_device_map"):
+            module.to(gpu_ids[0])
+        else:
+            device_map = _get_device_map(module, "balanced", max_memory, None)
+            redispatch(module, device_map)
+        # pipe() puts its inputs on the pipeline's device.
+        self.model.pipeline.device = torch.device("cuda", gpu_ids[0])
 
         torch.cuda.synchronize()
         gc.collect()

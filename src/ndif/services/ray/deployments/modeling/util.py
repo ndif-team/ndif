@@ -213,18 +213,6 @@ def set_process_limits(gpu_mem_bytes_by_id: Dict[int, int]) -> None:
         )
 
 
-def reset_process_limits(gpu_mem_bytes_by_id: Dict[int, int]) -> None:
-    """Lift this process' per-GPU allocation caps back to the full card.
-
-    Sets each device's per-process memory fraction to ``1.0`` so a cached model
-    isn't held to a stale budget before it is re-dispatched.
-    """
-    import torch
-
-    for gpu_id in gpu_mem_bytes_by_id:
-        torch.cuda.set_per_process_memory_fraction(1.0, gpu_id)
-
-
 def build_max_memory(gpu_mem_bytes_by_id: Dict[int, int]) -> Dict[int, int]:
     """Build accelerate's ``max_memory`` map for the assigned GPUs.
 
