@@ -85,6 +85,21 @@ def test_a_block_that_does_not_leave_restarts_the_replica():
     assert restarts == [True]
 
 
+def test_a_response_that_cannot_be_published_leaves_the_actor_free():
+    deployment = actor(lambda: None)
+    unpublished = request("unpublished")
+
+    def respond(status, text="", **_):
+        raise ConnectionError("Redis is unreachable")
+
+    unpublished.respond = respond
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(deployment.run(unpublished))
+
+    assert not deployment.busy.locked()
+
+
 def cancelled(id, *reasons):
     """What a request and its replica went through when it was cancelled once
     per reason while the actor was still applying its env, before its block had

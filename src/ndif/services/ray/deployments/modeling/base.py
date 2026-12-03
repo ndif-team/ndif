@@ -338,8 +338,6 @@ class BaseModelDeployment:
             self.busy.release()
             raise CachedActorError(f"Model actor {self.model_key} is cached (WARM).")
 
-        request.respond(Status.RUNNING, "Your job has started running.")
-
         # Snapshot per-GPU allocation to attribute this request's own extra memory
         # footprint after it runs.
         baselines = gpu_baselines(self.gpu_mem_bytes_by_id)
@@ -361,6 +359,8 @@ class BaseModelDeployment:
         upload_ms: Optional[float] = None
         try:
             exec_started = time.time()
+            # In the try, whose finally releases busy: publishing can raise.
+            request.respond(Status.RUNNING, "Your job has started running.")
 
             # Apply the request's per-request environment to the host model before
             # it runs (e.g. swap the PEFT adapter it asked for). Host-side and
