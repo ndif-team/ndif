@@ -80,7 +80,7 @@ the same sentence. Past the API, the whole request travels as pickle:
 |---|---|---|
 | API worker → dispatcher | `pickle.dumps` onto the Redis list `NDIF_QUEUE_KEY`, `LPUSH`/`BRPOP` | `create_request`, `Dispatcher.get` |
 | dispatcher → model actor | Ray serialization of `handle.run.remote(request)` | `src/ndif/services/ray/queue/replica.py` `Replica.dispatch` |
-| actor → result | `torch.save` with a CUDA→CPU relocating pickler, zstd level 3 if `compress` | `BaseModelDeployment.execute`, `BaseModelDeployment.prepare_result` |
+| actor → result | `torch.save` with a CUDA→CPU relocating pickler, zstd level 1 if `compress` | `BaseModelDeployment.execute`, `BaseModelDeployment.prepare_result` |
 
 > **Gotcha:** every server-side field is a declared field, so a client can put
 > `id`, `email` or `tags` in the envelope. With auth on, `validate_request`
