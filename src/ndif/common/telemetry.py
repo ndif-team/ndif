@@ -20,8 +20,10 @@ stable so dashboards keep working. Common ones:
     error_type                       # exception class, for error dashboards
 """
 
+import contextvars
 import logging
 import time
+from contextlib import contextmanager
 from typing import Any, Dict
 
 # LogRecord attributes that must never be overwritten by an ``extra`` key —
@@ -39,6 +41,31 @@ def _clean(fields: Dict[str, Any]) -> Dict[str, Any]:
             continue
         out[key] = value
     return out
+
+
+_bound = contextvars.ContextVar("ndif.telemetry", default={})
+
+
+@contextmanager
+def bind(**fields: Any):
+    """Put ``fields`` on every ``ndif`` log line and metric point emitted in the block."""
+    token = _bound.set({**_bound.get(), **fields})
+    try:
+        yield
+    finally:
+        _bound.reset(token)
+
+
+def bound() -> Dict[str, Any]:
+    """The fields bound around the caller."""
+    return _bound.get()
+
+
+def stamp(record: logging.LogRecord) -> bool:
+    """Logging filter: give ``record`` the bound fields it does not carry itself."""
+    for key, value in _clean(bound()).items():
+        record.__dict__.setdefault(key, value)
+    return True
 
 
 def event(

@@ -30,7 +30,7 @@ def test_a_cancel_is_served_while_the_result_is_on_its_way(step):
     statuses = []
     # No session, so the result goes to the object store.
     request = SimpleNamespace(
-        id="r", session_id="", compress=True, env={}, api_key=None, email=None,
+        id="r", session_id="", compress=True, env={}, identity={},
         respond=lambda status, *args, **kwargs: statuses.append(status),
     )
 

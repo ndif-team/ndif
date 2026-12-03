@@ -188,8 +188,6 @@ class TPModelDeployment(BaseModelDeployment):
             f"(tp_size={self.tp_size})"
         )
         ModelLoadTimeMetric.update(
-            model_key=self.model_key,
-            replica_id=self.replica_id,
             duration_ms=elapsed_ms(started_at),
             load_type="initial",
             num_gpus=self.tp_size,
