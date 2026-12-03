@@ -218,8 +218,8 @@ Three things follow from sharing GPU memory:
   at the top, and it is accepted.
 - **`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` cannot be set** for the
   actor or the runner: memory from it cannot be shared by handle, and `export`
-  fails. A model actor runs with `max_split_size_mb:64` instead, and
-  `host.RUNNER_ENV` does not pass the variable on.
+  fails. A model actor runs with `max_split_size_mb:64`, and `host.RUNNER_ENV`
+  does not pass the setting on.
 
 A model spread over several GPUs of one process shares on each: a runner opens
 a CUDA context on every card it is handed memory from.
