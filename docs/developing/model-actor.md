@@ -107,8 +107,7 @@ model = HuggingFaceModel.from_model_key(
   `load_type="initial"`.
 - The constructor then runs `gc.collect()` and `gc.freeze()`, moving the loaded
   model's objects into the permanent generation so the full `gc.collect` in
-  `cleanup()` skips them on every request. `from_cache` does not refreeze: a
-  request preempted by `to_cache` can still have a thread running then.
+  `cleanup()` skips them on every request.
 
 > **Gotcha:** `dtype` must match what the controller's evaluator sized this model
 > with, or the GPU accounting that placed the replica is wrong. Hence the controller
@@ -128,7 +127,7 @@ The controller moves a replica between levels through `Deployment.cache` and
 
 | Call | Method | What happens |
 |---|---|---|
-| HOT→WARM | `BaseModelDeployment.to_cache` | `cancel("preempted")` any in-flight run, `_module.to("cpu")`, `reset_process_limits`, `synchronize` + `gc.collect` + `empty_cache`, `self.cached = True` |
+| HOT→WARM | `BaseModelDeployment.to_cache` | `cancel("preempted")` any in-flight run and wait for it to end, `_module.to("cpu")`, `reset_process_limits`, `synchronize` + `gc.collect` + `empty_cache`, `self.cached = True` |
 | WARM→HOT | `BaseModelDeployment.from_cache` | Re-apply limits for the (possibly different) GPUs, compute a balanced `device_map`, `redispatch` onto it, verify, `self.cached = False`, emit `ModelLoadTimeMetric(load_type="from_cache")` |
 
 `redispatch` is not a bare `dispatch_model`. It strips the previous dispatch's
@@ -336,8 +335,8 @@ signs with `public_client`). Default expiry: one hour. The cap itself is
 
 The actor does **no cross-request batching** and serves one request at a time:
 `Replica.dispatch` awaits `run.remote(request)` before pulling the next, and
-per-request actor state (`execution_ident`, `kill_switch`) is single-slot, so
-overlapping `run()`s would collide. Batching happens *inside* one request — nnsight's
+`run` holds the actor's `busy` lock until its thread has exited, so a second
+`run()` waits for the first. Batching happens *inside* one request — nnsight's
 `Batcher` combines a trace's invokes into one forward pass — and
 `NDIF_DEFAULT_PADDING_FACTOR` / `NDIF_DEFAULT_PADDING_BIAS` are the headroom the
 controller reserves for it when sizing a placement.

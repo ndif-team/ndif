@@ -173,6 +173,9 @@ class BaseModelDeployment:
         # forever. Unset means "genuine cancellation", the safe default.
         self.kill_reason: Optional[str] = None
         self.execution_ident: Optional[int] = None
+        # Held by run until its thread has exited, and by to_cache while it
+        # moves the weights, so neither starts while the other is under way.
+        self.busy = asyncio.Lock()
 
         # Held so we can kill+restart ourselves after an unrecoverable failure.
         self.runtime_context = ray.get_runtime_context()
@@ -181,8 +184,7 @@ class BaseModelDeployment:
         # Move the loaded model's objects (hundreds of thousands) out of the
         # collector's reach so the full gc.collect in cleanup() no longer scans
         # them on every request. Nothing per-request exists yet, so nothing
-        # frozen here is ever garbage. from_cache does not refreeze: a request
-        # preempted by to_cache may still have a thread running then.
+        # frozen here is ever garbage.
         gc.collect()
         gc.freeze()
 
@@ -256,7 +258,7 @@ class BaseModelDeployment:
     async def to_cache(self) -> None:
         """Offload weights GPU->CPU (HOT->WARM), freeing the GPU memory.
 
-        Cancels any in-flight execution first (we're about to move the weights
+        Cancels and waits out any in-flight execution (we're about to move the weights
         out from under it), moves the whole module to CPU in one pass, lifts the
         per-GPU allocation caps (``from_cache`` re-applies them), then drops the
         now-dangling CUDA allocations so the freed VRAM is returned to the driver.
@@ -267,6 +269,7 @@ class BaseModelDeployment:
         outright instead of parking it.
         """
         await self.cancel(KILL_REASON_PREEMPTED)
+        await self.busy.acquire()
 
         self.model._module.to("cpu")
 
@@ -277,6 +280,7 @@ class BaseModelDeployment:
         torch.cuda.empty_cache()
 
         self.cached = True
+        self.busy.release()
 
     def from_cache(self, gpu_mem_bytes_by_id: Dict[int, int]) -> None:
         """Restore weights CPU->GPU (WARM->HOT) under the new GPU allocation.
@@ -326,10 +330,12 @@ class BaseModelDeployment:
         Everything else — the timeout/cancel race, metrics, event logs,
         cleanup/restart, and the RUNNING/COMPLETED/ERROR responses — is shared.
         """
+        await self.busy.acquire()
         # Weights are on CPU (WARM); the queue must treat this like a missing
         # replica. Raise before the try so it propagates as an eviction rather
         # than being turned into a user-facing ERROR response.
         if self.cached:
+            self.busy.release()
             raise CachedActorError(f"Model actor {self.model_key} is cached (WARM).")
 
         request.respond(Status.RUNNING, "Your job has started running.")
@@ -467,14 +473,6 @@ class BaseModelDeployment:
             # bug above. The finally below still restores state and cleans up.
             raise
         except Exception as exception:
-            if self.cached:
-                # to_cache moved the weights to CPU under this request, and the
-                # forward failed on them before the preempting cancel reached
-                # it. The request did nothing wrong: re-queue it, as above.
-                self.report(request, "preempted", elapsed_ms(exec_started))
-                raise CachedActorError(
-                    f"Model actor {self.model_key} was cached (WARM) mid-execution."
-                ) from exception
             message, fatal = self.format_error(exception)
             request.respond(
                 Status.ERROR,
@@ -500,6 +498,10 @@ class BaseModelDeployment:
             if thread is not None and thread.is_alive():
                 await asyncio.to_thread(thread.join, self.THREAD_EXIT_SECONDS)
                 fatal = fatal or thread.is_alive()
+            # A replica that restarts keeps the lock. Nothing below awaits, so
+            # cleanup still runs before another call can take it.
+            if not fatal:
+                self.busy.release()
             # Undo this request's linecache + nnsight SOURCES/BLOCKS mutations so
             # nothing it registered outlives it, then reclaim per-request state — or
             # restart on a fatal, CUDA-context-corrupting error.

@@ -31,6 +31,7 @@ def actor(block, timeout=None):
     deployment.kill_switch = asyncio.Event()
     deployment.kill_reason = None
     deployment.execution_ident = None
+    deployment.busy = asyncio.Lock()
     deployment.model = SimpleNamespace(
         _remoteable_set_env=lambda env: None,
         interleaver=SimpleNamespace(cancel=lambda: None),
@@ -75,3 +76,24 @@ def test_a_block_that_does_not_leave_restarts_the_replica():
     asyncio.run(deployment.run(request("stuck")))
 
     assert restarts == [True]
+
+
+def test_parking_moves_the_weights_once_the_request_has_left_the_model(monkeypatch):
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *args: None)
+    deployment = actor(lambda: time.sleep(1.0))
+    moved_with = []
+    deployment.model._module = SimpleNamespace(
+        to=lambda device: moved_with.append(running("parked"))
+    )
+
+    async def scenario():
+        run = asyncio.create_task(deployment.run(request("parked")))
+        await asyncio.sleep(0.2)
+        await deployment.to_cache()
+        await asyncio.gather(run, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    assert moved_with == [[]]
