@@ -45,3 +45,28 @@ def test_parking_raises_while_the_card_still_holds_memory(actor):
 
     with pytest.raises(RuntimeError, match="GPU 0 still holds"):
         asyncio.run(actor.to_cache())
+
+
+def test_a_restored_pipeline_puts_inputs_on_the_restored_card(actor):
+    actor.model.pipeline.device = torch.device("cuda", 1)  # the card it was parked from
+    actor.model._module.to("cpu")
+
+    actor.from_cache(actor.gpu_mem_bytes_by_id)
+
+    assert actor.model.pipeline.device == torch.device("cuda", 0)
+
+
+def test_a_replica_loaded_across_cards_restores_onto_one_without_its_hooks(actor):
+    import accelerate
+    from nnsight import TransformersModel
+    from transformers import AutoModelForCausalLM
+
+    # As a load across cards leaves it: accelerate's hooks, then nnsight's wrapper.
+    raw = AutoModelForCausalLM.from_pretrained(REPO)
+    accelerate.dispatch_model(raw, device_map={"": 0}, force_hooks=True)
+    actor.model = TransformersModel(raw, REPO)
+    raw.to("cpu")
+
+    actor.from_cache(actor.gpu_mem_bytes_by_id)
+
+    assert not any("_hf_hook" in module.__dict__ for module in raw.modules())
