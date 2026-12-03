@@ -117,17 +117,16 @@ The server's own record of the failure:
 
 ### Killed jobs
 
-An operator `ndif kill` of an executing request produces two `ERROR` responses in
-a row (`src/ndif/services/ray/queue/dispatcher.py` `Dispatcher.kill`,
-`src/ndif/services/ray/queue/replica.py` `Replica.kill`): first `Request
-cancelled by operator.` from the dispatcher, then `Your job was cancelled or
-preempted by the server.` from the actor (`BaseModelDeployment.run`). The actor's
-log shows `model execution cancelled`, and the replica keeps serving.
+An operator `ndif kill` of an executing request produces one `ERROR`, `Request
+cancelled by operator.`, sent before the request is cancelled on the actor
+(`src/ndif/services/ray/queue/dispatcher.py` `Dispatcher.kill`,
+`src/ndif/services/ray/queue/replica.py` `Replica.kill`). The actor sends nothing
+more (`BaseModelDeployment.run`). Its log shows `model execution cancelled`, and
+the replica keeps serving.
 
-- **Blocking job:** the client raises on the first `ERROR`, and its description
+- **Blocking job:** the client raises on the `ERROR`, and its description
   shows empty.
-- **Non-blocking job:** `responses/{id}.json` is overwritten by the second, so
-  polling shows the actor's sentence.
+- **Non-blocking job:** polling shows the same sentence.
 
 The actor ignores a cancel that reaches it before the block has begun, so the
 dispatcher repeats it for a few seconds, until the actor has stopped the

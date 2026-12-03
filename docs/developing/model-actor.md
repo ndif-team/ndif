@@ -209,8 +209,8 @@ with self.execution_scope(request):
 |---|---|---|
 | `job` | continue to upload → `COMPLETED` | `completed` |
 | `kill`, reason `preempted` (`to_cache` parking the replica) | none to the user: raises `CachedActorError`, so the queue re-queues the request at the front of its group | `preempted` |
-| `kill`, any other reason (a deliberate `cancel()`: `ndif kill`, via `Replica.kill`) | `ERROR` "Your job was cancelled or preempted by the server." | `cancelled` |
-| neither (timeout) | `ERROR` "Your job exceeded the execution timeout of `{n}`s." | `timeout` |
+| `kill`, any other reason (a deliberate `cancel()`: `ndif kill`, via `Replica.kill`) | none from the actor: `Replica.kill` has already sent `ERROR` "Request cancelled by operator." | `cancelled` |
+| neither (timeout) | `ERROR` "Your job exceeded the execution timeout of `{n}`s. Split the work into smaller requests." | `timeout` |
 
 The reason travels on `kill_reason`, set by `cancel(reason)`; only
 `KILL_REASON_PREEMPTED` re-queues. The timeout covers only the raced wait —
@@ -268,7 +268,8 @@ Everything the client sees goes through `BackendRequestModel.respond`
 (`src/ndif/common/schema/request.py`; delivery is in
 [The Redis Layer](redis-layer.md#response-publishing)). The actor emits `RUNNING` on
 entry, zero or more `LOG`s, and exactly one `COMPLETED`/`ERROR` — except on
-preemption, where it emits nothing more and the request re-runs elsewhere. Every
+preemption, where it emits nothing more and the request re-runs elsewhere, and on
+a cancel, whose caller has sent the `ERROR`. Every
 `COMPLETED` and `ERROR` carries a `meta` dict built by `request_meta` (`src/ndif/services/ray/deployments/modeling/util.py`): the
 run's wall-clock `runtime` in seconds, per-GPU memory this request drove above the
 resident weights (`max_mem_by_gpu`, `max_mem_pct_by_gpu`, `max_memory_usage`), and,

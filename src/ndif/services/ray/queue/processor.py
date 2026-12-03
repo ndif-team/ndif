@@ -120,11 +120,18 @@ class Processor:
         # sorts ahead of others, and telling such a caller they were last in a
         # line they had just jumped is exactly backwards.
         position = self.queue.position(request.id) or self.queue.qsize()
+        # Only an evicted replica's request is prepended, and its block re-runs.
+        added = (
+            f"Your job was interrupted and re-queued at position {position}. "
+            "It will run again from the start."
+            if prepend
+            else f"Added to Queue at position {position}."
+        )
 
         await self.reply(
             request=request,
             description=(
-                f"Added to Queue at position {position}."
+                added
                 if self.status
                 not in (ProcessorStatus.PROVISIONING, ProcessorStatus.DEPLOYING)
                 else None

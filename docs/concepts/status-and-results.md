@@ -37,7 +37,7 @@ stateDiagram-v2
     RUNNING --> COMPLETED: result inline (binary frame) or presigned URL
     RUNNING --> ERROR: raised, timed out, or cancelled
     QUEUED --> ERROR: purge / operator kill
-    DISPATCHED --> QUEUED: replica evicted (silent requeue)
+    DISPATCHED --> QUEUED: replica evicted (requeue)
     COMPLETED --> [*]
     ERROR --> [*]
     note right of RUNNING

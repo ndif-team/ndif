@@ -86,7 +86,7 @@ needs to change is in the methods it calls:
 | `commit()` | nothing | something must happen exactly between "the block built" and "the block runs" — `TPModelDeployment.commit` releases the other ranks there |
 
 > **If you call `cancel()` yourself**, mind the `reason`. Unset means "genuinely
-> cancelled": the user is told and the request stops. Pass `KILL_REASON_PREEMPTED`
+> cancelled": the request stops, and you tell the user. Pass `KILL_REASON_PREEMPTED`
 > only when the request is blameless and still runnable — `run` then raises
 > `CachedActorError` and the queue re-queues it at the *front* of the line, so
 > mislabelling a deliberate cancellation re-runs it indefinitely.
@@ -101,7 +101,8 @@ Grafana all depend on.
 Replace `execute` only and you get all of this for free. Go further and keep it:
 
 1. **Exactly one terminal response per request** — `COMPLETED` or `ERROR` after
-   `RUNNING` (or a `CachedActorError` re-queue). A request with no terminal response
+   `RUNNING` (or a `CachedActorError` re-queue, or a cancel, whose caller sends the
+   `ERROR`). A request with no terminal response
    hangs the client's websocket.
 2. **`execute` returns `(blob, deserialize_ms)`**: the `torch.save` bytes, and the
    deserialize time or `None` (the metric field is then dropped). `run` decides the

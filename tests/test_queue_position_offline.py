@@ -1,4 +1,5 @@
-"""Queued requests are told their new position each time a replica takes one.
+"""Queued requests are told their new position each time a replica takes one,
+and a request an evicted replica hands back is told it will run again.
 
 Pure unit tests over fakes: no Redis, no Ray cluster.
 """
@@ -45,6 +46,8 @@ class Pool:
     """What a Replica needs of its Processor, with the Processor's own ``reply``."""
 
     reply = Processor.reply
+    enqueue = Processor.enqueue
+    model_key = "model"
 
     def __init__(self):
         self.queue = RequestQueue()
@@ -68,5 +71,27 @@ def test_the_requests_still_queued_are_told_their_new_position(monkeypatch):
         await asyncio.wait_for(actor.took.wait(), 5)
         assert second.responses == [(Status.QUEUED, "Moved to position 1 in Queue.")]
         assert third.responses == [(Status.QUEUED, "Moved to position 2 in Queue.")]
+
+    asyncio.run(scenario())
+
+
+def test_a_request_an_evicted_replica_hands_back_is_told_it_will_run_again(monkeypatch):
+    from ndif.common.providers.ray import CachedActorError
+
+    async def parked(request):
+        raise CachedActorError("cached mid-execution")
+
+    async def scenario():
+        actor, pool = SimpleNamespace(run=SimpleNamespace(remote=parked)), Pool()
+        monkeypatch.setattr(replica_module, "model_handle", lambda model_key, replica_id: actor)
+        request = Request("evicted")
+
+        await Replica("model", "r1", pool).dispatch(request)
+
+        assert request.responses[-1] == (
+            Status.QUEUED,
+            "Your job was interrupted and re-queued at position 1. "
+            "It will run again from the start.",
+        )
 
     asyncio.run(scenario())

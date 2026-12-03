@@ -262,8 +262,8 @@ the model out entirely. A deployment can override it per model via
 races the execution, on a thread of its own, against the timer and a cancel
 event (`kill_switch`). On expiry it calls `interrupt()` and responds `ERROR` "Your
 job exceeded the execution timeout of Ns."; a cancel does the same `interrupt()`
-and either errors the request (`ndif kill`) or, for a HOT→WARM demotion,
-re-queues it. The user's answer is bounded by the
+and either stops the request (`ndif kill` has already errored it) or, for a
+HOT→WARM demotion, re-queues it. The user's answer is bounded by the
 timeout. What `interrupt` does to the running code depends on the class:
 
 - **In-process (`ModelActor`, and trusted requests on the sandbox class).**
