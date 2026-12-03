@@ -55,8 +55,7 @@ def request(id, statuses=None):
         env={},
         compress=False,
         session_id="s",
-        api_key=None,
-        email=None,
+        identity={},
         respond=lambda status, text="", **_: statuses.append(status),
     )
 

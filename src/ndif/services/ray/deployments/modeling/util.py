@@ -5,6 +5,7 @@ support the model actor when it loads weights onto its assigned GPUs.
 """
 
 import asyncio
+import contextvars
 import logging
 import os
 import re
@@ -139,7 +140,9 @@ def run_on_own_thread(
             result, error = None, exception
         loop.call_soon_threadsafe(resolve, result, error)
 
-    thread = threading.Thread(target=body, name=name, daemon=True)
+    thread = threading.Thread(
+        target=contextvars.copy_context().run, args=(body,), name=name, daemon=True
+    )
     thread.start()
     return future, thread
 

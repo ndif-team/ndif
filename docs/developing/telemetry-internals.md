@@ -112,6 +112,12 @@ keyword-only knobs (`exc_info=True` produces the split exception fields).
 `elapsed_ms(start)` is milliseconds since a `time.time()` value, rounded to two
 decimals; every `*_ms` field comes from it.
 
+`bind(**fields)` puts fields on every `ndif` record and metric point emitted
+inside its block. `stamp`, a filter on the console and Loki handlers, adds them
+to a record that does not carry them itself. A request binds its own `identity`
+for its status telemetry; `Replica.worker` and `BaseModelDeployment.run` bind it
+around the rest, with their `replica_id`.
+
 Field names are conventions, not a schema, and Grafana queries key off them — keep
 them stable: `model_key`, `replica_id`, `request_id`, `session_id`, `api_key`,
 `email`, `stage`, `prev_stage`, `prev_stage_ms`, `duration_ms`, `exec_ms`,
@@ -137,7 +143,9 @@ from logs alone.
 
 `src/ndif/common/metrics.py` is one class per chartable thing. `Metric` fixes an
 Influx *measurement* name and forwards to `InfluxProvider.write` via `_emit`; each
-subclass's `update()` is keyword-only and decides the tag/field split.
+subclass's `update()` is keyword-only and decides the tag/field split of what it
+measures. Who the point is about comes from the bound fields: `model_key`,
+`api_key` and `email` as tags, the rest as fields.
 
 **Tags vs fields.** Tags are indexed group-by dimensions and stay low-cardinality:
 `service` and `environment` (added to every point by the provider), `model_key`,
@@ -162,8 +170,8 @@ rejects a point that conflicts with an existing series, hence the explicit casts
   error before deserialize has no `deserialize_ms`).
 - **`replica_id` names the replica.** A model actor gets its id from the
   controller (`Deployment.create`). On `status_time` and the lifecycle events it
-  is the replica the request was last dispatched to (`Replica.dispatch`): the
-  queue-wait point is written at dispatch and has it, earlier hops do not.
+  is the replica bound around the request (`Replica.worker`): the queue-wait
+  point is written at dispatch and has it, earlier hops do not.
 - **`status_time` is the latency breakdown, recorded centrally.** Each transition
   emits one point for the status being *left*, so `SENT → RECEIVED → QUEUED →
   DISPATCHED → RUNNING → COMPLETED` yields one point per hop: `SENT` is
@@ -189,20 +197,14 @@ rejects a point that conflicts with an existing series, hence the explicit casts
        measurement = "sandbox_startup"
 
        @classmethod
-       def update(
-           cls, *, model_key: str, request_id: str, duration_ms: float,
-           api_key: Optional[str] = None, email: Optional[str] = None,
-       ) -> None:
-           cls._emit(
-               tags={"model_key": model_key, "api_key": api_key, "email": email},
-               fields={"request_id": request_id, "duration_ms": float(duration_ms)},
-           )
+       def update(cls, *, duration_ms: float) -> None:
+           cls._emit(tags={}, fields={"duration_ms": float(duration_ms)})
    ```
 
-2. Keep arguments keyword-only, default optional context to `None` (dropped by the
-   provider), and cast field values to a fixed type.
+2. Keep arguments keyword-only, and cast field values to a fixed type.
 3. Put anything unbounded in `fields`, never `tags`.
-4. Emit from the call site, timing with `elapsed_ms`.
+4. Emit from the call site, inside the `bind` that names its request or replica,
+   timing with `elapsed_ms`.
 5. Make sure the emitting process connects `InfluxProvider` ([Process
    wiring](#process-wiring)) — an actor that never imported it records nothing.
 6. Add a row to the table above and to [Observability](../operating/observability.md).
