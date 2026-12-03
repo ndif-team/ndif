@@ -20,7 +20,7 @@ from typing import Dict, Optional
 import ray
 import torch
 import zstandard
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 from transformers.integrations.accelerate import _get_device_map
 
 from nnsight.modeling.huggingface import HuggingFaceModel
@@ -74,8 +74,6 @@ class BaseModelDeploymentArgs(BaseModel):
     injects the assigned GPU allocation as ``gpu_mem_bytes_by_id``, and the
     replica's id as ``replica_id``, before ``create``.
     """
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     model_key: MODEL_KEY
     replica_id: Optional[REPLICA_ID] = None
