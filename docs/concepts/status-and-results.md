@@ -42,7 +42,7 @@ stateDiagram-v2
     ERROR --> [*]
     note right of RUNNING
         LOG updates interleave here —
-        one per printed line, not a state
+        printed lines, not a state
     end note
 ```
 
@@ -54,7 +54,7 @@ stateDiagram-v2
 | `DEPLOYING` | `Processor.reply` | a replica exists and is coming up |
 | `DISPATCHED` | `Replica.dispatch` | handed to a specific actor |
 | `RUNNING` | model actor (`BaseModelDeployment.run`) | execution started |
-| `LOG` | model actor | one line the block printed (`LogStream` in `src/ndif/services/ray/deployments/modeling/util.py`) |
+| `LOG` | model actor | lines the block printed (`LogStream` in `src/ndif/services/ray/deployments/modeling/util.py`) |
 | `COMPLETED` | model actor | `data` is the result itself, or a presigned URL to download it — see below |
 | `ERROR` | any of the above | terminal failure; `description` is the message |
 

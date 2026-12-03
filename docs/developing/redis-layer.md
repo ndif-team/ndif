@@ -155,10 +155,9 @@ driver, fired for each `Print` message the driver's link receives
 (`src/ndif/services/ray/sandbox/driver.py` `SandboxDriver.pump`). The API itself does *not* publish
 `RECEIVED` — it returns that response over HTTP.
 
-A channel is not one message per request. Every line the user's code prints
-becomes a separate `Status.LOG` publish — `LogStream.write`
-(`src/ndif/services/ray/deployments/modeling/util.py`) emits one per complete
-line — so a chatty block produces hundreds of publishes on one channel.
+A channel is not one message per request. What the user's code prints becomes
+`Status.LOG` publishes (`src/ndif/services/ray/deployments/modeling/util.py`
+`LogStream`), so a chatty block produces hundreds of publishes on one channel.
 
 > **Gotcha:** Redis pub/sub has no persistence or replay. A message published
 > while nobody is subscribed is gone. That is why `/subscribe` subscribes to the

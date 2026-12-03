@@ -8,8 +8,11 @@ class per helper; add a class alongside as helpers grow.
 from __future__ import annotations
 
 import asyncio
+import io
 import socket
+import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +24,7 @@ pytest.importorskip("nnsight", reason="the wire models subclass nnsight's")
 from ndif.common.schema.request import BackendRequestModel
 from ndif.common.schema.response import Status
 from ndif.services.ray.deployments.modeling.util import (
+    LogStream,
     alloc_shortfall,
     get_downloaded_models,
     is_oom,
@@ -404,3 +408,52 @@ class TestRunOnOwnThread:
 
         # Bounded, so a regression fails here rather than hanging the suite.
         asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+class TestLogStream:
+    """What a request's redirected stdout sends its user as LOG responses.
+
+    The request thread is the test's own; ``respond`` records what would be
+    published.
+    """
+
+    @staticmethod
+    def stream():
+        published = []
+        request = SimpleNamespace(respond=lambda status, text: published.append(text))
+        ident = threading.get_ident()
+        return published, LogStream(request, lambda: ident)
+
+    def test_another_threads_prints_go_to_the_actor_log(self, monkeypatch):
+        actor_log = io.StringIO()
+        monkeypatch.setattr(sys, "__stdout__", actor_log)
+        published, stream = self.stream()
+
+        other = threading.Thread(target=stream.write, args=("theirs\n",))
+        other.start()
+        other.join()
+        stream.write("mine\n")
+        stream.flush()
+
+        assert published == ["mine"]
+        assert actor_log.getvalue() == "theirs\n"
+
+    def test_one_write_of_many_lines_is_one_log(self):
+        published, stream = self.stream()
+        lines = [str(i) for i in range(50_000)]
+
+        stream.write("\n".join(lines) + "\n")
+
+        assert published == ["\n".join(lines)]
+
+    def test_a_carriage_return_leaves_the_text_a_terminal_shows(self):
+        published, stream = self.stream()
+
+        stream.write("line1\r\n")
+        for step in range(2):  # how tqdm redraws its bar
+            stream.write(f"\rstep {step}")
+            stream.flush()
+        stream.write("50%\r")
+        stream.flush()
+
+        assert published == ["line1", "step 0", "step 1", "50%"]

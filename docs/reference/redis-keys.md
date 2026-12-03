@@ -73,7 +73,7 @@ so the channel is live before any status can be published — pub/sub has no rep
 **What is published:** `QUEUED`, `RUNNING`, `COMPLETED`/`ERROR` and the other
 transitions — but not `RECEIVED`, which is only the HTTP response to
 `POST /request` (`create_request` builds it with `response`, not `respond`) —
-plus one `Status.LOG` message per line the user's code prints. A chatty block
+plus `Status.LOG` messages carrying what the user's code prints. A chatty block
 therefore produces hundreds of publishes on one channel.
 
 A request with **no** `session_id` (non-blocking submit) has no channel: its latest

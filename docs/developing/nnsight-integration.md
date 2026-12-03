@@ -350,7 +350,7 @@ When triaging a user report, these are upstream: `.save()` is the only way value
 leave a remote trace; an external list `.append`ed inside a remote trace comes back
 empty (the appends hit the server's copy); `remote=True` belongs on
 `model.session(...)`, since a session is one request; `print()` arrives as `LOG`
-updates, one per complete line (`src/ndif/services/ray/deployments/modeling/util.py`
+updates (`src/ndif/services/ray/deployments/modeling/util.py`
 `LogStream`); a `ModuleNotFoundError` naming the user's own module means an
 unregistered local module; and a traceback that stops at the user's frames is
 deliberate (`BaseModelDeployment.format_error`).

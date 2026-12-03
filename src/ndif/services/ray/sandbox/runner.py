@@ -119,7 +119,7 @@ def preload_cuda() -> None:
 
 class Writer:
     """Forwards the user's stdout to the host as `Print` messages, one per complete
-    line (like the in-process ``LogStream``) so a lone ``"\\n"`` from ``print``
+    line so a lone ``"\\n"`` from ``print``
     doesn't become an empty LOG. ``flush`` drains a trailing partial line.
 
     """
@@ -129,9 +129,8 @@ class Writer:
         self.buffer = ""
 
     def write(self, text):
-        self.buffer += text
-        while "\n" in self.buffer:
-            line, self.buffer = self.buffer.split("\n", 1)
+        *lines, self.buffer = (self.buffer + text).split("\n")
+        for line in lines:
             self.connection.send(Print(line))
         return len(text)
 
