@@ -49,7 +49,6 @@ from .util import (
     kill_thread,
     redispatch,
     request_meta,
-    reset_process_limits,
     resolve_dtype,
     run_on_own_thread,
     set_default_gpu,
@@ -253,9 +252,9 @@ class BaseModelDeployment:
         """Offload weights GPU->CPU (HOT->WARM), freeing the GPU memory.
 
         Cancels any in-flight execution first (we're about to move the weights
-        out from under it), moves the whole module to CPU in one pass, lifts the
-        per-GPU allocation caps (``from_cache`` re-applies them), then drops the
-        now-dangling CUDA allocations so the freed VRAM is returned to the driver.
+        out from under it), moves the whole module to CPU in one pass, then drops
+        the now-dangling CUDA allocations so the freed VRAM is returned to the
+        driver.
 
         The cancel is flagged ``PREEMPTED`` because the request it interrupts did
         nothing wrong: run() turns that into a ``CachedActorError`` so the queue
@@ -265,8 +264,6 @@ class BaseModelDeployment:
         await self.cancel(KILL_REASON_PREEMPTED)
 
         self.model._module.to("cpu")
-
-        reset_process_limits(self.gpu_mem_bytes_by_id)
 
         torch.cuda.synchronize()
         gc.collect()
