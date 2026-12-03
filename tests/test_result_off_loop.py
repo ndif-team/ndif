@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +22,7 @@ def test_a_cancel_is_served_while_the_result_is_on_its_way(step):
     actor.execution_timeout, actor.gpu_mem_bytes_by_id = None, {}
     actor.kill_switch, actor.kill_reason = asyncio.Event(), None
     actor.execution_ident = None
+    actor.busy = asyncio.Lock()
     actor.model = SimpleNamespace(
         _remoteable_set_env=lambda env: None,
         interleaver=SimpleNamespace(cancel=lambda: None),
@@ -34,11 +34,7 @@ def test_a_cancel_is_served_while_the_result_is_on_its_way(step):
         respond=lambda status, *args, **kwargs: statuses.append(status),
     )
 
-    def execute(request):
-        actor.execution_ident = threading.get_ident()
-        return b"result", 0.0
-
-    actor.execute = execute
+    actor.execute = lambda request: (b"result", 0.0)
     actor.upload_bytes = lambda request, blob: "url"
 
     async def main():

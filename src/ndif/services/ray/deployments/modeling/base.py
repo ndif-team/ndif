@@ -12,7 +12,6 @@ import contextlib
 import gc
 import io
 import logging
-import threading
 import time
 import traceback
 from typing import Any, Dict, Optional
@@ -99,6 +98,9 @@ class BaseModelDeployment:
     #: made while choosing what to evict.
     CACHEABLE: bool = True
 
+    #: How long ``run`` waits for a stopped request's thread before a restart.
+    THREAD_EXIT_SECONDS: float = 30.0
+
     def __init__(
         self,
         model_key: MODEL_KEY,
@@ -148,6 +150,9 @@ class BaseModelDeployment:
         # forever. Unset means "genuine cancellation", the safe default.
         self.kill_reason: Optional[str] = None
         self.execution_ident: Optional[int] = None
+        # Held by run until its thread has exited, and by to_cache while it
+        # moves the weights, so neither starts while the other is under way.
+        self.busy = asyncio.Lock()
 
         # Held so we can kill+restart ourselves after an unrecoverable failure.
         self.runtime_context = ray.get_runtime_context()
@@ -160,8 +165,7 @@ class BaseModelDeployment:
         # Move the loaded model's objects (hundreds of thousands) out of the
         # collector's reach so the full gc.collect in cleanup() no longer scans
         # them on every request. Nothing per-request exists yet, so nothing
-        # frozen here is ever garbage. from_cache does not refreeze: a request
-        # preempted by to_cache may still have a thread running then.
+        # frozen here is ever garbage.
         gc.collect()
         gc.freeze()
 
@@ -244,6 +248,7 @@ class BaseModelDeployment:
         outright instead of parking it.
         """
         await self.cancel(KILL_REASON_PREEMPTED)
+        await self.busy.acquire()
 
         self.model._module.to("cpu")
 
@@ -252,6 +257,7 @@ class BaseModelDeployment:
         torch.cuda.empty_cache()
 
         self.cached = True
+        self.busy.release()
 
         # The controller books these cards as free; only cuBLAS's workspaces may stay.
         for gpu_id in self.gpu_mem_bytes_by_id:
@@ -311,13 +317,13 @@ class BaseModelDeployment:
         cleanup/restart, and the RUNNING/COMPLETED/ERROR responses — is shared.
         """
         with bind(replica_id=self.replica_id, **request.identity):
+            await self.busy.acquire()
             # Weights are on CPU (WARM); the queue must treat this like a missing
             # replica. Raise before the try so it propagates as an eviction rather
             # than being turned into a user-facing ERROR response.
             if self.cached:
+                self.busy.release()
                 raise CachedActorError(f"Model actor {self.model_key} is cached (WARM).")
-
-            request.respond(Status.RUNNING, "Your job has started running.")
 
             # Snapshot per-GPU allocation to attribute this request's own extra memory
             # footprint after it runs.
@@ -329,6 +335,7 @@ class BaseModelDeployment:
             # (A no-op for a subclass that deserializes out-of-process.)
             scope = block_scope()
             scope.__enter__()
+            thread = None
             url = None
             # The result itself, when it is going back over the socket rather than
             # through the object store. Mutually exclusive with `url`.
@@ -339,6 +346,8 @@ class BaseModelDeployment:
             upload_ms: Optional[float] = None
             try:
                 exec_started = time.time()
+                # In the try, whose finally releases busy: publishing can raise.
+                request.respond(Status.RUNNING, "Your job has started running.")
 
                 # Apply the request's per-request environment to the host model before
                 # it runs (e.g. swap the PEFT adapter it asked for). Host-side and
@@ -354,9 +363,10 @@ class BaseModelDeployment:
                 # Run the block on a thread of its own (why: run_on_own_thread), raced
                 # against the timeout and the cancel signal. execute() returns
                 # (result_blob, deserialize_ms).
-                job = run_on_own_thread(
+                job, thread = run_on_own_thread(
                     lambda: self.execute(request), name=f"execute-{request.id}"
                 )
+                self.execution_ident = thread.ident
                 kill = asyncio.create_task(self.kill_switch.wait())
                 with self.execution_scope(request):
                     done, pending = await asyncio.wait(
@@ -445,14 +455,6 @@ class BaseModelDeployment:
                 # bug above. The finally below still restores state and cleans up.
                 raise
             except Exception as exception:
-                if self.cached:
-                    # to_cache moved the weights to CPU under this request, and the
-                    # forward failed on them before the preempting cancel reached
-                    # it. The request did nothing wrong: re-queue it, as above.
-                    self.report("preempted", elapsed_ms(exec_started))
-                    raise CachedActorError(
-                        f"Model actor {self.model_key} was cached (WARM) mid-execution."
-                    ) from exception
                 message = self.format_error(exception)
                 request.respond(
                     Status.ERROR,
@@ -471,6 +473,13 @@ class BaseModelDeployment:
                 )
                 return
             finally:
+                # The next request must not start while this thread is in the model.
+                if thread is not None and thread.is_alive():
+                    await asyncio.to_thread(thread.join, self.THREAD_EXIT_SECONDS)
+                stuck = thread is not None and thread.is_alive()
+                # Nothing below awaits, so cleanup runs before another call takes busy.
+                if not stuck:
+                    self.busy.release()
                 # Undo this request's linecache + nnsight SOURCES/BLOCKS mutations so
                 # nothing it registered outlives it, then reclaim per-request state — or
                 # restart on a fatal, CUDA-context-corrupting error.
@@ -480,10 +489,13 @@ class BaseModelDeployment:
                 # cleanup cannot collect them and the next request starts with that
                 # memory still allocated.
                 job = done = pending = None
-                try:
-                    self.cleanup()
-                except torch.AcceleratorError:
+                if stuck:
                     self.restart()
+                else:
+                    try:
+                        self.cleanup()
+                    except torch.AcceleratorError:
+                        self.restart()
 
             # A pickled response carries the bytes themselves; a JSON one carries a
             # url to fetch them from. `pickled` is what tells /subscribe to forward
@@ -505,14 +517,12 @@ class BaseModelDeployment:
     def execute(self, request: "BackendRequestModel") -> "tuple[bytes, float]":
         """Worker-thread body: deserialize, run the block, torch.save the result.
 
-        Records the running thread's id so run() can interrupt it, deserializes the
-        block against this actor's persistent objects (timed, since run() reports
-        deserialize_ms), autocasts user-created tensors to the model's dtype,
-        collects the ``nnsight.save()``-marked values, and CPU-relocates them into
-        the blob run() uploads. Autocast stays here because its state is thread-local.
+        Deserializes the block against this actor's persistent objects (timed, since
+        run() reports deserialize_ms), autocasts user-created tensors to the model's
+        dtype, collects the ``nnsight.save()``-marked values, and CPU-relocates them
+        into the blob run() uploads. Autocast stays here because its state is
+        thread-local.
         """
-        self.execution_ident = threading.current_thread().ident
-
         # BackendRequestModel's override, not nnsight's RequestModel: it
         # classifies every way this can fail into a caller-facing RequestError,
         # so there is nothing to catch here.
@@ -657,8 +667,10 @@ class BaseModelDeployment:
         under it). Leave it unset for a genuine cancellation — the caller wants
         this request *stopped* — and the user is told it was cancelled.
         """
-        if self.execution_ident is not None:
-            self.kill_reason = reason
+        if self.busy.locked():
+            # A genuine cancellation is never turned back into a preempt.
+            if reason is None or not self.kill_switch.is_set():
+                self.kill_reason = reason
             self.kill_switch.set()
 
     def restart(self) -> None:

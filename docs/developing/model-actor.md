@@ -107,8 +107,7 @@ model = HuggingFaceModel.from_model_key(
   `load_type="initial"`.
 - The constructor then runs `gc.collect()` and `gc.freeze()`, moving the loaded
   model's objects into the permanent generation so the full `gc.collect` in
-  `cleanup()` skips them on every request. `from_cache` does not refreeze: a
-  request preempted by `to_cache` can still have a thread running then.
+  `cleanup()` skips them on every request.
 
 > **Gotcha:** `dtype` must match what the controller's evaluator sized this model
 > with, or the GPU accounting that placed the replica is wrong. Hence the controller
@@ -198,7 +197,7 @@ Execution runs on a thread created for the request so the event loop can race
 it (`BaseModelDeployment.run`):
 
 ```python
-job = run_on_own_thread(lambda: self.execute(request), name=f"execute-{request.id}")
+job, thread = run_on_own_thread(lambda: self.execute(request), name=f"execute-{request.id}")
 kill = asyncio.create_task(self.kill_switch.wait())
 with self.execution_scope(request):
     done, pending = await asyncio.wait({job, kill},
@@ -218,8 +217,10 @@ deserialize plus execute; the env swap before it and the upload after it sit
 outside. On cancel, preemption or timeout `interrupt()` calls `kill_thread`
 (`src/ndif/services/ray/deployments/modeling/util.py`), injecting `SystemExit` via `PyThreadState_SetAsyncExc`, which fires only at
 a Python bytecode boundary: it does not interrupt a CUDA kernel or native op already
-in flight, and the response and `cleanup()` do not wait for the thread to stop. The
-sandbox actor stops the runner process first, then does the same. The thread is
+in flight. The sandbox actor stops the runner process first, then does the same.
+The response does not wait for the thread to stop; `run` waits up to
+`THREAD_EXIT_SECONDS` for it before `cleanup()`, and restarts the replica if it has
+not exited. The thread is
 created for the request, so an injection that lands late reaches only this
 request or nothing (`run_on_own_thread` in
 `src/ndif/services/ray/deployments/modeling/util.py` says why).
@@ -230,7 +231,6 @@ request or nothing (`run_on_own_thread` in
 elsewhere:
 
 ```python
-self.execution_ident = threading.current_thread().ident
 tracer, deserialize_ms = prepare_traced_block(
     self.model, request.payload, request.compress,
     deserialize=BackendRequestModel.deserialize)
@@ -331,8 +331,8 @@ signs with `public_client`). Default expiry: one hour. The cap itself is
 
 The actor does **no cross-request batching** and serves one request at a time:
 `Replica.dispatch` awaits `run.remote(request)` before pulling the next, and
-per-request actor state (`execution_ident`, `kill_switch`) is single-slot, so
-overlapping `run()`s would collide. Batching happens *inside* one request — nnsight's
+`run` holds the actor's `busy` lock until its thread has exited, so a second
+`run()` waits for the first. Batching happens *inside* one request — nnsight's
 `Batcher` combines a trace's invokes into one forward pass — and
 `NDIF_DEFAULT_PADDING_FACTOR` / `NDIF_DEFAULT_PADDING_BIAS` are the headroom the
 controller reserves for it when sizing a placement.

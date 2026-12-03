@@ -398,6 +398,34 @@ class TestStandDownProtocol:
         assert "collect" in group.calls
 
 
+class TestACancelBeforeTheForward:
+    """A cancel can reach rank 0 while the block is still being built."""
+
+    def test_aborts_this_request_and_not_the_next(self):
+        from ndif.services.ray.tp.common import AbortController
+        from ndif.services.ray.tp.model import TPModelDeployment
+
+        class Group:
+            def go(self):
+                pass
+
+            def stop(self):
+                pass
+
+        deployment = TPModelDeployment.__new__(TPModelDeployment)
+        deployment.group = Group()
+        deployment.abort = AbortController.__new__(AbortController)
+        deployment.abort.disarm()
+
+        deployment.interrupt()
+        deployment.commit()
+        assert deployment.abort.requested
+
+        deployment.abort.disarm()  # `execute`'s finally
+        deployment.commit()
+        assert not deployment.abort.requested
+
+
 class _NullAbort:
     """`execute`'s finally disarms the abort checkpoint; nothing armed it here."""
 
@@ -1163,11 +1191,6 @@ class TestTheActorDrivesARunner:
         from ndif.services.ray.sandbox.model import SandboxModelDeployment
 
         return inspect.getsource(SandboxModelDeployment.run_in_runner)
-
-    def test_a_request_in_flight_is_cancellable(self):
-        # `kill` is gated on execution_ident; without it a cancel or preempt is
-        # silently dropped and the block runs to completion.
-        assert "self.execution_ident = threading.current_thread().ident" in self._body()
 
     def test_the_link_is_closed_however_it_ends(self):
         # Closing it is also what lets go of the tensors the runner was holding.

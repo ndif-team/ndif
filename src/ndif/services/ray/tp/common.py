@@ -179,7 +179,7 @@ class AbortController:
         return None
 
     def arm(self) -> None:
-        self.requested = False
+        # Keeps an abort asked for while the block was built; disarm clears it.
         self.armed = True
 
     def disarm(self) -> None:

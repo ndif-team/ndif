@@ -100,6 +100,7 @@ def actor(model):
     """The actor around ``model``, built without Ray, with card 0 as its budget."""
     actor = object.__new__(BaseModelDeployment)
     actor.model, actor.model_key, actor.replica_id, actor.execution_ident = model, REPO, None, None
+    actor.busy = asyncio.Lock()
     actor.gpu_mem_bytes_by_id = {0: torch.cuda.get_device_properties(0).total_memory}
     return actor
 

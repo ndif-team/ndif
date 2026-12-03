@@ -32,6 +32,7 @@ def test_a_broken_cuda_context_restarts_the_replica(monkeypatch):
     actor.model_key, actor.replica_id, actor.execution_timeout = "m", "r0", None
     actor.gpu_mem_bytes_by_id, actor.cached = {0: 1}, False
     actor.kill_switch = asyncio.Event()
+    actor.busy = asyncio.Lock()
     actor.model = SimpleNamespace(
         _remoteable_set_env=lambda env: None,
         interleaver=SimpleNamespace(cancel=lambda: None),

@@ -201,6 +201,7 @@ def test_the_actor_runs_a_request_under_its_replica_and_the_request():
     actor = object.__new__(BaseModelDeployment)
     actor.model_key, actor.replica_id, actor.cached = "m", REPLICA, False
     actor.gpu_mem_bytes_by_id, actor.kill_switch = {}, asyncio.Event()
+    actor.busy = asyncio.Lock()
     actor.model = SimpleNamespace(
         _remoteable_set_env=unloadable, interleaver=SimpleNamespace(cancel=lambda: None)
     )
@@ -223,6 +224,7 @@ def test_the_execution_thread_keeps_what_was_bound():
 
     async def scenario():
         with bind(request_id="r"):
-            return await run_on_own_thread(bound, name="execute")
+            job, _ = run_on_own_thread(bound, name="execute")
+            return await job
 
     assert asyncio.run(scenario()) == {"request_id": "r"}

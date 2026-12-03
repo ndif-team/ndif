@@ -17,7 +17,6 @@ needs the model on a GPU. A model on the CPU refuses it (`UntrustedOnCPUError`).
 import contextlib
 import logging
 import os
-import threading
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import ray
@@ -93,10 +92,6 @@ class SandboxModelDeployment(BaseModelDeployment):
         """Hand a runner the block and drive the model until it finishes."""
         if not any(device.type == "cuda" for device in self.model.devices):
             raise UntrustedOnCPUError()
-        # `kill` is gated on this: it is how the actor knows a request is in
-        # flight at all. Without it a cancel or a preempt is silently dropped and
-        # the block runs to completion.
-        self.execution_ident = threading.current_thread().ident
         sandbox = self.pool.acquire()
         self.execution_sandbox = sandbox
         link = sandbox.connection()
@@ -209,22 +204,9 @@ class SandboxModelDeployment(BaseModelDeployment):
         # Stopping the runner unblocks the host thread if it's parked on the socket;
         # the base's kill_thread covers it running the forward pass in Python.
         # An injection that lands late is harmless: see run_on_own_thread.
-        thread = next(
-            (t for t in threading.enumerate() if t.ident == self.execution_ident),
-            None,
-        )
         if self.execution_sandbox is not None:
             self.execution_sandbox.stop()
         super().interrupt()
-        # `stop` does not wait for the runner to exit (the request's own thread
-        # does, in `run_in_runner`), and the host thread is inside the forward
-        # until it sees the socket close. The next request
-        # must not start on this model before that thread has left it:
-        # unwinding late, it cancels the next request's workers, whose saves
-        # are then missing from a result that reports success. Bounded,
-        # because a thread inside a native call cannot be interrupted.
-        if thread is not None:
-            thread.join(timeout=5.0)
 
     def execute(self, request: "BackendRequestModel") -> "tuple[bytes, float | None]":
         """Worker-thread body: run the request's block in a fresh runner.
