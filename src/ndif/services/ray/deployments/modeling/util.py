@@ -321,10 +321,6 @@ def is_oom(exception: BaseException) -> bool:
     ``torch.cuda.OutOfMemoryError`` by type where the build has it; the message
     is the fallback, since a block can wrap or re-raise its own way out of a
     nested call and still be the same failure.
-
-    Here rather than in the actor: it belongs with the OOM measurement it gates,
-    and keeping it a leaf lets the tests reach it without the actor's
-    dependencies.
     """
     import torch
 
@@ -590,9 +586,6 @@ def cpu_pickle_module():
 
     import cloudpickle
     import torch
-
-    # torch.load never checks the CRC32 torch.save computes. Process-global.
-    torch.serialization.set_crc32_options(False)
 
     try:
         # Classes reconstructed *by value* register here as they are unpickled

@@ -14,7 +14,7 @@ import io
 import logging
 import time
 import traceback
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import Any, Dict, Optional
 
 import ray
 import torch
@@ -36,6 +36,7 @@ from .....common.metrics import (
 )
 from .....common.providers.objectstore import ObjectStoreProvider
 from .....common.providers.ray import CachedActorError
+from .....common.schema.request import BackendRequestModel
 from .....common.telemetry import bind, elapsed_ms, event
 from .....common.types import MODEL_KEY, REPLICA_ID
 from .nns import execute_traced_block, prepare_traced_block
@@ -54,9 +55,6 @@ from .util import (
     set_process_limits,
     verify_device_placement,
 )
-
-if TYPE_CHECKING:
-    from .....common.schema.request import BackendRequestModel
 
 
 logger = logging.getLogger("ndif.modeling")
@@ -163,7 +161,6 @@ class BaseModelDeployment:
             self.model = self.load_from_disk()
         # The first request's imports, so the freeze below covers them.
         from .....common.providers.redis import RedisProvider  # noqa: F401
-        from .....common.schema.request import BackendRequestModel  # noqa: F401
 
         # Move the loaded model's objects (hundreds of thousands) out of the
         # collector's reach so the full gc.collect in cleanup() no longer scans
@@ -275,10 +272,7 @@ class BaseModelDeployment:
         """Restore weights CPU->GPU (WARM->HOT) under the new GPU allocation.
 
         Re-applies the per-process memory caps for the (possibly reassigned)
-        GPUs and moves the already-resident CPU weights onto them: a replica
-        loaded on one card and restored onto one moves with ``.to``, as
-        ``load_from_disk`` placed it; otherwise a balanced device map within
-        that budget is dispatched.
+        GPUs and moves the already-resident CPU weights onto them.
         """
         self.gpu_mem_bytes_by_id = gpu_mem_bytes_by_id
 
@@ -290,15 +284,10 @@ class BaseModelDeployment:
 
         module = self.model._module
 
-        gpu_ids = sorted(self.gpu_mem_bytes_by_id)
-        # A replica loaded across cards keeps accelerate's hooks until redispatch.
-        if len(gpu_ids) == 1 and not hasattr(module, "hf_device_map"):
-            module.to(gpu_ids[0])
-        else:
-            device_map = _get_device_map(module, "balanced", max_memory, None)
-            redispatch(module, device_map)
+        device_map = _get_device_map(module, "balanced", max_memory, None)
+        redispatch(module, device_map)
         # pipe() puts its inputs on the pipeline's device.
-        self.model.pipeline.device = torch.device("cuda", gpu_ids[0])
+        self.model.pipeline.device = torch.device("cuda", min(self.gpu_mem_bytes_by_id))
 
         torch.cuda.synchronize()
         gc.collect()
@@ -503,7 +492,6 @@ class BaseModelDeployment:
                 if stuck:
                     self.restart()
                 else:
-                    # cleanup's synchronize raises once the CUDA context is broken.
                     try:
                         self.cleanup()
                     except torch.AcceleratorError:
@@ -537,11 +525,7 @@ class BaseModelDeployment:
         """
         # BackendRequestModel's override, not nnsight's RequestModel: it
         # classifies every way this can fail into a caller-facing RequestError,
-        # so there is nothing to catch here. Imported locally to keep the
-        # actor's module-level imports clear of the schema package's provider
-        # chain (importing it connects Redis).
-        from .....common.schema.request import BackendRequestModel
-
+        # so there is nothing to catch here.
         tracer, deserialize_ms = prepare_traced_block(
             self.model,
             request.payload,
@@ -552,7 +536,9 @@ class BaseModelDeployment:
         saved = execute_traced_block(tracer, self.dtype)
 
         buffer = io.BytesIO()
-        torch.save(saved, buffer, pickle_module=cpu_pickle_module(), pickle_protocol=4)
+        # torch.load never checks the CRC32, and this option is per thread.
+        torch.serialization.set_crc32_options(False)
+        torch.save(saved, buffer, pickle_module=cpu_pickle_module())
         return buffer.getvalue(), deserialize_ms
 
     def commit(self) -> None:
@@ -694,13 +680,7 @@ class BaseModelDeployment:
         device-side assert poisons the context for every later op). ``max_restarts=-1``
         means Ray brings the replica back and it reloads the model.
         """
-        from .....common.providers.influx import InfluxProvider
-        from .....common.providers.loki import LokiProvider
-
         logger.warning(f"Restarting model actor for {self.model_key}")
-        # ray.kill skips atexit handlers, so send what the sinks still hold first.
-        InfluxProvider.disconnect()
-        LokiProvider.disconnect()
         ray.kill(self.runtime_context.current_actor, no_restart=False)
 
     def cleanup(self) -> None:

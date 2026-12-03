@@ -25,6 +25,7 @@ from .messages import (
     CacheHit,
     Call,
     Dangling,
+    Devices,
     Observe,
     Source,
     Throw,
@@ -192,6 +193,16 @@ def call(driver, proxy, request):
     return envoy_at(driver.model, request.path)(
         *request.args, hook=request.hook, **request.kwargs
     )
+
+
+# ------------------------------------------------------------------ .device
+
+
+@control(Devices)
+def devices(driver, proxy, request):
+    """The ``device`` and ``devices`` of the module at ``request.path``."""
+    envoy = envoy_at(driver.model, request.path)
+    return envoy.device, envoy.devices
 
 
 # ------------------------------------------------------------------ tracer.cache()

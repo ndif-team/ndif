@@ -3,8 +3,8 @@
 In the runner the model is weightless and the forward runs on the host, so the
 methods a block reaches the model through are replaced by ones that go over the
 socket: a model call becomes an ``Interleave`` message, a park goes to the host
-untagged, and ``.source``, an ad-hoc module call, ``tracer.cache()`` and
-``tracer.barrier()`` park on a request the host answers. A backward pass runs
+untagged, and ``.source``, ``.device``, an ad-hoc module call, ``tracer.cache()``
+and ``tracer.barrier()`` park on a request the host answers. A backward pass runs
 its own half here and asks the host for the rest (``autograd.py``).
 
 Importing this module changes nothing. `install` applies the replacements, for
@@ -30,7 +30,8 @@ from nnsight.intervention.tracer import InterleavingTracer
 from nnsight.tracing.tracer import WithBlockNotFoundError, push_result
 
 from .autograd import RunnerGraph
-from .messages import Backward, Call, Interleave, Observe, Reply, Source
+from .messages import Backward, Call, Devices, Interleave, Observe, Reply, Source
+from .meta import PERSISTENT_OBJECTS
 
 #: The gradient graph of the request this process is running (`serve`).
 GRAPH: "RunnerGraph | None" = None
@@ -194,6 +195,25 @@ def ipc_module_source(self: Envoy) -> IPCSource:
     # there, and describe it (controls.source).
     described = getcurrent().parent.switch(Source(self.path))
     return IPCSource(self, self.path, described)
+
+
+# nnsight's own `.device` and `.devices`, read before `install` replaces them.
+_original_device = Envoy.device.fget
+_original_devices = Envoy.devices.fget
+
+
+def ipc_devices(self: Envoy) -> tuple:
+    """``(device, devices)``: the host module's for the runner's weightless copy
+    of it, and nnsight's own for a module the block made."""
+    if PERSISTENT_OBJECTS.get(f"Module:{self.path}") is not self._module:
+        return _original_device(self), _original_devices(self)
+    request = Devices(self.path)
+    try:
+        Mediator.current(".device")
+    except ValueError:
+        (answer,) = self.interleaver.link.request(request, Reply).args
+        return answer
+    return getcurrent().parent.switch(request)
 
 
 def ipc_recursive_source(self: SourceEnvoy) -> IPCSource:
@@ -457,6 +477,8 @@ def install() -> None:
     # `.source` is a property (not caught by the callable patch above): route it
     # to the host-backed IPCSource so source ops work without a local module.
     Envoy.source = property(ipc_module_source)
+    Envoy.device = property(lambda self: ipc_devices(self)[0])
+    Envoy.devices = property(lambda self: ipc_devices(self)[1])
     InterleavingTracer.cache = ipc_cache
     # `Tensor.backward` is where nnsight's `with loss.backward():` starts too, so
     # this replaces nnsight's patch as well. Two distinct functions for the two
