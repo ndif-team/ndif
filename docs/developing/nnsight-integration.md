@@ -123,7 +123,6 @@ Both paths (and every tensor-parallel rank) run the block through `execute_trace
 in `src/ndif/services/ray/deployments/modeling/nns.py`:
 
 ```python
-seed_block(seed)
 with request_dtype(dtype):
     inc()
     try:

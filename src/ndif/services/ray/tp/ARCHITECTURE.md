@@ -36,7 +36,7 @@ by NCCL collectives. Everything awkward below follows from that one fact.
 | [`model.py`](model.py) | `TPModelDeployment` — the actor, and rank 0. Inherits `run()` (statuses, timeouts, metrics, upload) from the base actor untouched; overrides only loading, committing, aborting and settling. |
 | [`host.py`](host.py) | `ShardGroup` — rank 0's side of the other ranks: spawn them, hand each request over, collect what they report, kill them. Deliberately free of Ray and of the request types, so the whole process-management path can be exercised on its own. |
 | [`shard.py`](shard.py) | A non-zero rank (`python -m ndif.services.ray.tp.shard`). Loads its shard, then runs whatever rank 0 sends. Talks to no one else: no responses, no uploads, no metrics. |
-| [`common.py`](common.py) | What both sides need: the framed `Channel`, the rank environment, seeding, sharded loading, and the cooperative `AbortController`. |
+| [`common.py`](common.py) | What both sides need: the framed `Channel`, the rank environment, sharded loading, and the cooperative `AbortController`. |
 
 ---
 
