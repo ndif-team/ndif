@@ -214,8 +214,8 @@ Its keys:
 
 > **Not an OOM, but it looks like one:** `device-side assert triggered` and
 > `an illegal memory access was encountered` poison the process's CUDA context.
-> `format_error` marks them fatal and `run()` kills the actor so Ray restarts it
-> with a fresh context (`BaseModelDeployment.restart`).
+> `run()` kills the actor so Ray restarts it with a fresh context
+> (`BaseModelDeployment.restart`).
 
 ## Making room
 
@@ -298,12 +298,11 @@ Real memory on the card that the controller never subtracted:
   and only NDIF's own placements reduce them. A stray process on the GPU — another
   job, an orphaned actor from a replaced controller — is invisible, and is the
   most common cause of "the numbers said it fit".
-- **Fragmentation.** A model actor runs with torch's default CUDA allocator,
-  because memory from `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` cannot
-  be shared with a sandbox runner. Measured on Llama-3.1-8B against that
-  setting, the default allocator holds about 0.1 GiB more reserved-but-unallocated
-  memory at rest and about 1 GiB more at the peak of a large request, with no
-  growth across park/restore cycles. The ranks of a tensor-parallel replica set
+- **Fragmentation.** A model actor runs with
+  `PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:64`, not `expandable_segments:True`,
+  because memory from expandable segments cannot be shared with a sandbox runner.
+  Memory the actor has reserved but cannot use for a request's allocation still
+  counts against its cap. The ranks of a tensor-parallel replica set
   the variable (`src/ndif/services/ray/tp/common.py` `rank_env`).
 - **User code on cards the replica wasn't granted.** Actors start with
   `RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1`
