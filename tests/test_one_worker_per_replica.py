@@ -29,8 +29,8 @@ KEY = "model"
 
 class Request:
     def __init__(self, id: str):
-        self.id, self.api_key, self.email, self.tags = id, None, None, set()
-        self.priority, self.enqueued_at, self.replica_id = False, None, None
+        self.id, self.identity, self.email, self.tags = id, {}, None, set()
+        self.priority, self.enqueued_at = False, None
         self.responses = []
 
     async def arespond(self, status, description):
