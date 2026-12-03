@@ -92,22 +92,26 @@ class GPUMemMetric(Metric):
     the peak counter and snapshots the baseline before running the request, then
     reads the peak afterward. ``extra_bytes = peak - baseline`` is the request's
     own activation/allocation footprint on top of the resident weights.
+    ``peak_reserved_bytes`` is the most the allocator held at once, weights
+    included.
 
-    Pass ``per_device`` as ``{gpu_index: (baseline_bytes, peak_bytes)}``; one
+    Pass ``per_device`` as
+    ``{gpu_index: (baseline_bytes, peak_bytes, peak_reserved_bytes)}``; one
     point is emitted per device, tagged with ``gpu_index``.
     """
 
     measurement = "gpu_mem"
 
     @classmethod
-    def update(cls, *, per_device: Dict[int, Tuple[int, int]]) -> None:
-        for gpu_index, (baseline_bytes, peak_bytes) in per_device.items():
+    def update(cls, *, per_device: Dict[int, Tuple[int, int, int]]) -> None:
+        for gpu_index, (baseline_bytes, peak_bytes, reserved) in per_device.items():
             cls._emit(
                 tags={"gpu_index": gpu_index},
                 fields={
                     "baseline_bytes": int(baseline_bytes),
                     "peak_bytes": int(peak_bytes),
                     "extra_bytes": int(peak_bytes - baseline_bytes),
+                    "peak_reserved_bytes": int(reserved),
                 },
             )
 

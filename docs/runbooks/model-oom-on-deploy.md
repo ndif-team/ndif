@@ -208,7 +208,7 @@ Its keys:
 | Key | Meaning |
 |---|---|
 | `max_mem_by_gpu` | bytes the request drove on top of the resident weights, per GPU |
-| `max_mem_pct_by_gpu` | that, as a percentage of the headroom the request had (share minus weights); 100 means it filled it |
+| `max_mem_pct_by_gpu` | peak reserved bytes above the weights, as a percentage of the headroom the request had (share minus weights); 100 means it filled it |
 | `alloc_shortfall_by_gpu` | present only on an OOM: how many bytes the refused allocation lacked, per GPU — the amount of padding missing |
 | `runtime` | wall-clock seconds |
 

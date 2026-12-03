@@ -1,8 +1,9 @@
 """Unit tests for `services/ray/deployments/modeling/util.py`.
 
 Pure functions over synthetic numbers, plus one thread helper driven by a
-socket pair — no GPU, no Ray, no server — unlike the rest of the suite. One
-class per helper; add a class alongside as helpers grow.
+socket pair and one refused allocation on a GPU when there is one — no Ray, no
+server — unlike the rest of the suite. One class per helper; add a class
+alongside as helpers grow.
 """
 
 from __future__ import annotations
@@ -21,21 +22,17 @@ pytest.importorskip("nnsight", reason="the wire models subclass nnsight's")
 from ndif.common.schema.request import BackendRequestModel
 from ndif.common.schema.response import Status
 from ndif.services.ray.deployments.modeling.util import (
+    _REFUSALS,
     alloc_shortfall,
     get_downloaded_models,
+    gpu_baselines,
     is_oom,
     kill_thread,
     request_meta,
     run_on_own_thread,
+    watch_refusals,
 )
 from ndif.services.ray.sandbox.wire import recvn
-
-
-def message_error(message: str) -> BaseException:
-    """A torch OOM carrying ``message`` -- what the actor is handed to report on."""
-    import torch
-
-    return torch.cuda.OutOfMemoryError(message)
 
 
 class TestRequestMeta:
@@ -54,8 +51,9 @@ class TestRequestMeta:
 
     # One assigned card, 40 GB of it, holding 30 GB of weights: 10 GB of headroom.
     ONE_CARD = {0: 40 * GB}
-    # The request peaked 2 GB above the resident weights — a fifth of its headroom.
-    ONE_PEAK = {0: (30 * GB, 32 * GB)}
+    # The request peaked 2 GB allocated and 4 GB reserved above the resident
+    # weights.
+    ONE_PEAK = {0: (30 * GB, 32 * GB, 34 * GB)}
 
     # -- the per-device figures --------------------------------------------
 
@@ -65,13 +63,16 @@ class TestRequestMeta:
         assert meta["max_mem_by_gpu"] == {"0": 2 * self.GB}
 
     def test_percent_is_against_the_headroom_the_request_had(self):
-        # 2 GB of the 10 GB left over once the weights are subtracted.
+        # 4 GB reserved of the 10 GB left over once the weights are subtracted.
         meta = request_meta(self.ONE_PEAK, self.ONE_CARD, exec_ms=1000)
-        assert meta["max_mem_pct_by_gpu"] == {"0": 20.0}
+        assert meta["max_mem_pct_by_gpu"] == {"0": 40.0}
 
     def test_scalar_is_the_worst_pressured_device(self):
         meta = request_meta(
-            {0: (30 * self.GB, 31 * self.GB), 1: (30 * self.GB, 34 * self.GB)},
+            {
+                0: (30 * self.GB, 31 * self.GB, 31 * self.GB),
+                1: (30 * self.GB, 34 * self.GB, 34 * self.GB),
+            },
             {0: 40 * self.GB, 1: 40 * self.GB},
             exec_ms=1000,
         )
@@ -81,7 +82,9 @@ class TestRequestMeta:
     def test_freed_memory_does_not_go_negative(self):
         # A peak below the baseline means the block freed weights-adjacent memory;
         # a negative footprint is meaningless, so it floors at zero.
-        meta = request_meta({0: (30 * self.GB, 29 * self.GB)}, self.ONE_CARD, exec_ms=1)
+        meta = request_meta(
+            {0: (30 * self.GB, 29 * self.GB, 30 * self.GB)}, self.ONE_CARD, exec_ms=1
+        )
         assert meta["max_mem_by_gpu"] == {"0": 0}
         assert meta["max_mem_pct_by_gpu"] == {"0": 0.0}
 
@@ -99,13 +102,15 @@ class TestRequestMeta:
 
     def test_no_headroom_reports_zero_percent_rather_than_dividing(self):
         # Weights already fill the assignment — the percentage has no denominator.
-        meta = request_meta({0: (40 * self.GB, 41 * self.GB)}, self.ONE_CARD, exec_ms=1)
+        meta = request_meta(
+            {0: (40 * self.GB, 41 * self.GB, 41 * self.GB)}, self.ONE_CARD, exec_ms=1
+        )
         assert meta["max_mem_pct_by_gpu"] == {"0": 0.0}
         assert meta["max_mem_by_gpu"] == {"0": self.GB}  # the bytes are still real
 
     def test_unknown_assignment_reports_zero_percent(self):
         # gpu_peaks saw a device the actor has no budget recorded for.
-        meta = request_meta({3: (0, self.GB)}, self.ONE_CARD, exec_ms=1)
+        meta = request_meta({3: (0, self.GB, self.GB)}, self.ONE_CARD, exec_ms=1)
         assert meta["max_mem_pct_by_gpu"] == {"3": 0.0}
 
     def test_no_cuda_still_reports(self):
@@ -155,15 +160,12 @@ class TestRequestMeta:
         assert "alloc_shortfall_by_gpu" not in meta
 
     def test_an_oom_adds_the_shortfall(self, monkeypatch):
-        import torch
-
-        monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda d: 30 * self.GB,
-                            raising=False)
+        monkeypatch.setitem(_REFUSALS, 0, (20 * self.GB, 40 * self.GB, 30 * self.GB))
         meta = request_meta(
             self.ONE_PEAK,
             self.ONE_CARD,
             1000,
-            message_error("Tried to allocate 20.00 GiB. GPU 0 has ..."),
+            RuntimeError("CUDA out of memory"),
         )
         # 40 GiB assigned, 30 reserved -> 10 free; a 20 GiB ask is 10 GiB short.
         assert meta["alloc_shortfall_by_gpu"] == {"0": 10 * self.GB}
@@ -189,132 +191,40 @@ class TestAllocShortfall:
     The size of the refused allocation on its own doesn't say what to do about
     it: asking for 2 GB with 1.9 GB free and asking for it with nothing free are
     the same number and completely different problems. This is the difference.
-
-    Only the requested size is read from the exception -- the budget is the
-    actor's own and the reserved figure is torch's, which is stubbed here so the
-    arithmetic is checkable without a GPU.
     """
 
     GB = 1024**3
 
-    # A real message, captured from a live gpt2 actor refusing an 8 GiB block.
-    # Verbatim on purpose: if a torch upgrade rewords this, these tests are what
-    # says so, rather than the field quietly going None in production.
-    REAL = (
-        "CUDA out of memory. Tried to allocate 8.00 GiB. GPU 0 has a total "
-        "capacity of 47.37 GiB of which 46.57 GiB is free. Including "
-        "non-PyTorch memory, this process has 772.00 MiB memory in use. "
-        "800.55 MiB allowed; Of the allocated memory 245.48 MiB is allocated by "
-        "PyTorch, and 16.52 MiB is reserved by PyTorch but unallocated."
-    )
-
-    @pytest.fixture
-    def reserved(self, monkeypatch):
-        """Pin what torch reports as reserved on every device."""
+    def test_reads_torchs_figures_at_the_refusal(self):
+        # The observer is a private torch call: if an upgrade renames it or
+        # changes what it passes, this is what says so.
         import torch
 
-        def pin(value):
-            monkeypatch.setattr(
-                torch.cuda, "max_memory_reserved", lambda d: value, raising=False
-            )
+        if not torch.cuda.is_available():
+            pytest.skip("needs a GPU")
+        watch_refusals()
+        gpu_baselines({})
+        # A cached block the allocator releases before it refuses, so it does
+        # not count against the allowance.
+        torch.empty(64 * 1024**2, dtype=torch.uint8, device="cuda")
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            torch.empty(1024**4, dtype=torch.uint8, device="cuda")
 
-        return pin
+        device = torch.cuda.current_device()
+        allowed = torch.cuda.mem_get_info(device)[1]
+        reserved = torch.cuda.memory_reserved(device)
+        assert alloc_shortfall() == {str(device): 1024**4 - (allowed - reserved)}
 
-    def test_reads_a_real_refusal(self, reserved):
-        # 8 GiB asked for against 800.55 MiB allowed with 262 MiB reserved:
-        # ~538.55 MiB was free, so the block was ~7.47 GiB short.
-        reserved(262 * 1024**2)
-        short = alloc_shortfall(
-            RuntimeError(self.REAL), {0: int(800.55 * 1024**2)}
-        )
-        assert round(short["0"] / self.GB, 2) == 7.47
+    def test_forgets_a_refusal_from_before_the_request(self, monkeypatch):
+        monkeypatch.setitem(_REFUSALS, 0, (2 * self.GB, self.GB, 0))
+        gpu_baselines({})
+        assert alloc_shortfall() is None
 
-    def test_takes_the_card_from_the_message(self, reserved):
-        reserved(0)
-        message = "CUDA out of memory. Tried to allocate 2.00 GiB. GPU 3 has ..."
-        short = alloc_shortfall(message_error(message), {0: self.GB, 3: self.GB})
-        assert list(short) == ["3"]
-
-    def test_falls_back_to_the_only_card_when_none_is_named(self, reserved):
-        reserved(0)
-        short = alloc_shortfall(
-            message_error("CUDA out of memory. Tried to allocate 2.00 GiB."),
-            {2: self.GB},
-        )
-        assert list(short) == ["2"]
-
-    def test_gives_up_when_the_card_is_ambiguous(self, reserved):
-        # No GPU named and several assigned -- guessing would be worse than
-        # saying nothing.
-        reserved(0)
-        assert alloc_shortfall(
-            message_error("CUDA out of memory. Tried to allocate 2.00 GiB."),
-            {0: self.GB, 1: self.GB},
-        ) is None
-
-    def test_understands_the_smaller_units(self, reserved):
-        # torch scales the unit to the size, so MiB shows up on near misses.
-        reserved(0)
-        short = alloc_shortfall(
-            message_error("Tried to allocate 512.00 MiB. GPU 0 has ..."),
-            {0: 256 * 1024**2},
-        )
-        assert short == {"0": 256 * 1024**2}
-
-    def test_is_the_part_of_the_request_that_did_not_fit(self, reserved):
-        # 2 GiB budget with 1.72 reserved leaves 0.28 free; a 1.5 GiB ask is
-        # therefore 1.22 GiB short.
-        reserved(int(1.72 * self.GB))
-        short = alloc_shortfall(
-            message_error("Tried to allocate 1.50 GiB. GPU 0 has ..."),
-            {0: 2 * self.GB},
-        )
-        assert round(short["0"] / self.GB, 2) == 1.22
-
-    def test_measured_against_reserved_not_allocated(self, reserved):
-        # The cap is enforced on what the allocator reserved from the driver, so
-        # the same ask against the same budget is shorter by more when more is
-        # already reserved.
-        error = message_error("Tried to allocate 2.00 GiB. GPU 0 has ...")
-        budget = {0: 2 * self.GB}
-        reserved(3 * self.GB // 2)
-        tight = alloc_shortfall(error, budget)      # 0.5 free -> 1.5 short
-        reserved(self.GB // 2)
-        loose = alloc_shortfall(error, budget)      # 1.5 free -> 0.5 short
-        assert tight["0"] == 3 * self.GB // 2
-        assert loose["0"] == self.GB // 2
-
-    def test_floors_at_zero(self, reserved):
+    def test_floors_at_zero(self, monkeypatch):
         # The request would have fit in what was free -- nothing to report
         # rather than a negative shortfall.
-        reserved(0)
-        short = alloc_shortfall(
-            message_error("Tried to allocate 1.00 GiB. GPU 0 has ..."),
-            {0: 8 * self.GB},
-        )
-        assert short == {"0": 0}
-
-    def test_keys_are_strings_like_the_other_per_gpu_maps(self, reserved):
-        # Same reason as request_meta's: the JSON and torch.save encodings of a
-        # response must agree on the key type.
-        reserved(0)
-        short = alloc_shortfall(
-            message_error("Tried to allocate 2.00 GiB. GPU 0 has ..."), {0: self.GB}
-        )
-        assert list(short) == ["0"]
-
-    def test_none_when_the_failure_is_not_a_refusal(self, reserved):
-        # The overwhelming case: a job that failed for some other reason. No
-        # stale record to inherit, because there is no record.
-        reserved(0)
-        assert alloc_shortfall(ValueError("shape mismatch"), {0: self.GB}) is None
-
-    def test_none_when_the_card_has_no_recorded_budget(self, reserved):
-        reserved(0)
-        assert alloc_shortfall(
-            message_error("Tried to allocate 2.00 GiB. GPU 7 has ..."),
-            {0: self.GB},
-        ) is None
+        monkeypatch.setitem(_REFUSALS, 0, (self.GB, 8 * self.GB, 0))
+        assert alloc_shortfall() == {"0": 0}
 
 
 class TestGetDownloadedModels:

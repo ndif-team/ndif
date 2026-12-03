@@ -158,7 +158,7 @@ rejects a point that conflicts with an existing series, hence the explicit casts
 | Metric class | Measurement | Tags | Fields | Emitted by |
 |---|---|---|---|---|
 | `ModelLoadTimeMetric` | `model_load_time` | `model_key`, `load_type` (`initial` \| `from_cache`) | `replica_id`, `duration_ms`, `num_gpus` | `BaseModelDeployment.load_from_disk` and `from_cache`; the tensor-parallel actor's load |
-| `GPUMemMetric` | `gpu_mem` | `model_key`, `api_key`, `email`, `gpu_index` | `request_id`, `replica_id`, `baseline_bytes`, `peak_bytes`, `extra_bytes` | `BaseModelDeployment.run`, one point per device |
+| `GPUMemMetric` | `gpu_mem` | `model_key`, `api_key`, `email`, `gpu_index` | `request_id`, `replica_id`, `baseline_bytes`, `peak_bytes`, `extra_bytes`, `peak_reserved_bytes` | `BaseModelDeployment.run`, one point per device |
 | `RequestSizeMetric` | `request_size` | `model_key`, `api_key`, `email` | `request_id`, `session_id`, `ip_address`, `user_agent`, `payload_bytes` | `create_request` in `src/ndif/services/api/app.py`, at ingress |
 | `RequestResponseSizeMetric` | `response_size` | `model_key`, `api_key`, `email` | `request_id`, `replica_id`, `response_bytes`, `compressed` | `BaseModelDeployment.prepare_result` |
 | `ExecutionTimeMetric` | `execution_time` | `model_key`, `api_key`, `email`, `status` (`completed` \| `error` \| `timeout` \| `cancelled` \| `preempted`) | `request_id`, `replica_id`, `exec_ms`, `deserialize_ms`, `upload_ms` | `BaseModelDeployment.report` |

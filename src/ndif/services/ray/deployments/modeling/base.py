@@ -55,6 +55,7 @@ from .util import (
     set_default_gpu,
     set_process_limits,
     verify_device_placement,
+    watch_refusals,
 )
 
 
@@ -154,6 +155,7 @@ class BaseModelDeployment:
 
         with bind(model_key=model_key, replica_id=replica_id):
             self.model = self.load_from_disk()
+        watch_refusals()
         # The first request's imports, so the freeze below covers them.
         from .....common.providers.redis import RedisProvider  # noqa: F401
 
