@@ -63,8 +63,7 @@ class TestRequestMeta:
         assert meta["max_mem_by_gpu"] == {"0": 2 * self.GB}
 
     def test_percent_is_against_the_headroom_the_request_had(self):
-        # 4 GB reserved of the 10 GB left over once the weights are subtracted:
-        # the cap counts reserved bytes, not allocated ones.
+        # 4 GB reserved of the 10 GB left over once the weights are subtracted.
         meta = request_meta(self.ONE_PEAK, self.ONE_CARD, exec_ms=1000)
         assert meta["max_mem_pct_by_gpu"] == {"0": 40.0}
 

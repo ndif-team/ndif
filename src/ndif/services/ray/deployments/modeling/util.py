@@ -310,7 +310,7 @@ def gpu_peaks(baselines: Dict[int, int]) -> Dict[int, Tuple[int, int, int]]:
 
     Returns ``{gpu_id: (baseline_bytes, peak_bytes, peak_reserved_bytes)}`` —
     peak minus baseline is the extra memory the just-finished request drove on
-    top of the resident weights; reserved is what the per-process cap counts.
+    top of the resident weights.
     """
     import torch
 
