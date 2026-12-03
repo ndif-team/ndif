@@ -113,9 +113,10 @@ Replace `execute` only and you get all of this for free. Go further and keep it:
    (`src/ndif/services/ray/deployments/modeling/nns.py`,
    `src/ndif/services/ray/deployments/modeling/util.py`) so the blob format and the
    autocast region are identical.
-4. **Be interruptible.** `run` calls `interrupt()` on timeout or cancel and returns
-   *without waiting for the thread*. If your executor can block outside Python (a
-   socket `recv`, a subprocess), `interrupt()` must unblock it.
+4. **Be interruptible.** `run` calls `interrupt()` on timeout or cancel, then waits
+   up to `THREAD_EXIT_SECONDS` for the thread to exit and restarts the replica if it
+   has not. If your executor can block outside Python (a socket `recv`, a
+   subprocess), `interrupt()` must unblock it.
 5. **Set `self.execution_ident`** on the worker thread before anything can block —
    `cancel()` is gated on it, so without it a cancel or preempt is silently dropped.
 6. **Raise `CachedActorError` when WARM** — the base does it before its `try`, and

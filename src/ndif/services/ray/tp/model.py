@@ -88,6 +88,9 @@ class TPModelDeployment(BaseModelDeployment):
     # down, so the controller evicts these outright rather than caching them.
     CACHEABLE = False
 
+    # Rank 0's thread stops only at its next checkpoint, as the shards do.
+    THREAD_EXIT_SECONDS = SETTLE_TIMEOUT_SECONDS
+
     def __init__(
         self,
         model_key: MODEL_KEY,

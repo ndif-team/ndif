@@ -367,7 +367,7 @@ race, metrics, event logs and upload stay shared:
 |---|---|
 | `execute` | trusted → base; else `run_in_runner(request)` |
 | `execution_scope` | trusted → base capture; else `nullcontext` |
-| `interrupt` | stop the runner, then the base `interrupt`, then wait for the execution thread to leave the model |
+| `interrupt` | stop the runner, then the base `interrupt` |
 | `format_error` | `RunnerError` → its text verbatim, non-fatal; else base |
 | `error_name` | `RunnerError` → its shipped `cause_type`; else base |
 | `cleanup` | `discard_sandbox`, then base |
@@ -516,7 +516,7 @@ in-tree note have the reasoning).
 | Out of step | a message arrives that the receiver was not waiting for | `Link.receive` raises `ProtocolError` naming it |
 | Runner dies | SIGKILL, a crash | the host's `recv` raises `ConnectionError`; `run_in_runner` closes the link, which drops what the runner held. A tensor of the runner's that the forward still uses stays readable until the host drops it |
 | Host error | the forward raises on the host (a swapped value the next layer can't use, a widen that can't splice an edit) | the host's own exception propagates to the base `format_error` as itself; the runner's recv fails and its noise stays in the runner's stderr |
-| Timeout / cancel | `BaseModelDeployment.run`'s race | `SandboxModelDeployment.interrupt` calls `Sandbox.stop` (SIGKILL, without waiting for the exit), then the base `interrupt`, which calls `src/ndif/services/ray/deployments/modeling/util.py` `kill_thread` to inject `SystemExit` into the recorded execution thread. The injection is asynchronous: it fires at that thread's next bytecode boundary, and the thread is the request's own (`run_on_own_thread`). The host thread's socket `recv` fails with `ConnectionError` once the runner is gone, and `interrupt` waits up to 5s for that thread to end, so the next request does not start on the model while it is still unwinding. That thread, in `run_in_runner`, waits for the runner to have exited (`Sandbox.wait`) before it closes the link: closing frees the tensors the two shared, and a killed runner can have kernels queued that write to them until its CUDA context is gone |
+| Timeout / cancel | `BaseModelDeployment.run`'s race | `SandboxModelDeployment.interrupt` calls `Sandbox.stop` (SIGKILL, without waiting for the exit), then the base `interrupt`, which calls `src/ndif/services/ray/deployments/modeling/util.py` `kill_thread` to inject `SystemExit` into the recorded execution thread. The injection is asynchronous: it fires at that thread's next bytecode boundary, and the thread is the request's own (`run_on_own_thread`). The host thread's socket `recv` fails with `ConnectionError` once the runner is gone, and `BaseModelDeployment.run` waits for that thread to end, so the next request does not start on the model while it is still unwinding. That thread, in `run_in_runner`, waits for the runner to have exited (`Sandbox.wait`) before it closes the link: closing frees the tensors the two shared, and a killed runner can have kernels queued that write to them until its CUDA context is gone |
 | Always | after every request | `cleanup` → `discard_sandbox` stops the request's runner; `restart` does the same before the actor is killed; `die_with_parent` covers a SIGKILLed actor |
 
 The host's link handles `Print` throughout — `SandboxDriver.pump` puts it in the

@@ -392,7 +392,7 @@ class TestRunOnOwnThread:
                 idents.append(threading.get_ident())
                 return recvn(host, 1)
 
-            job = run_on_own_thread(block, name="execute-a")
+            job, _ = run_on_own_thread(block, name="execute-a")
             runner.close()  # Sandbox.stop(): EOF ends the block
             with pytest.raises(ConnectionError):
                 await job

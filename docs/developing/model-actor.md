@@ -198,7 +198,7 @@ Execution runs on a thread created for the request so the event loop can race
 it (`BaseModelDeployment.run`):
 
 ```python
-job = run_on_own_thread(lambda: self.execute(request), name=f"execute-{request.id}")
+job, thread = run_on_own_thread(lambda: self.execute(request), name=f"execute-{request.id}")
 kill = asyncio.create_task(self.kill_switch.wait())
 with self.execution_scope(request):
     done, pending = await asyncio.wait({job, kill},
@@ -218,11 +218,14 @@ deserialize plus execute; the env swap before it and the upload after it sit
 outside. On cancel, preemption or timeout `interrupt()` calls `kill_thread`
 (`src/ndif/services/ray/deployments/modeling/util.py`), injecting `SystemExit` via `PyThreadState_SetAsyncExc`, which fires only at
 a Python bytecode boundary: it does not interrupt a CUDA kernel or native op already
-in flight, and the response and `cleanup()` do not wait for the thread to stop. The
+in flight. The
 sandbox actor stops the runner process first, then does the same. The thread is
 created for the request, so an injection that lands late reaches only this
 request or nothing (`run_on_own_thread` in
-`src/ndif/services/ray/deployments/modeling/util.py` says why).
+`src/ndif/services/ray/deployments/modeling/util.py` says why). The response does
+not wait for the thread to stop; before `cleanup()`, `run` waits up to
+`THREAD_EXIT_SECONDS` for it to exit, because a thread that unwinds later clears the
+model's interleaver under the next request, and restarts the replica if it has not.
 
 ### The worker-thread body
 

@@ -105,8 +105,11 @@ def kill_thread(ident: "int | None", exc_type: type = SystemExit) -> None:
         ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_long(ident), None)
 
 
-def run_on_own_thread(fn: Callable[[], Any], name: str) -> "asyncio.Future":
-    """Run ``fn`` on a new thread of its own; the returned future gets its result.
+def run_on_own_thread(
+    fn: Callable[[], Any], name: str
+) -> "tuple[asyncio.Future, threading.Thread]":
+    """Run ``fn`` on a new thread of its own; returns a future that gets its
+    result, and the thread.
 
     Use it for any work ``kill_thread`` may target. Cancelling the future
     abandons the thread; it does not stop it.
@@ -136,8 +139,9 @@ def run_on_own_thread(fn: Callable[[], Any], name: str) -> "asyncio.Future":
             result, error = None, exception
         loop.call_soon_threadsafe(resolve, result, error)
 
-    threading.Thread(target=body, name=name, daemon=True).start()
-    return future
+    thread = threading.Thread(target=body, name=name, daemon=True)
+    thread.start()
+    return future, thread
 
 
 def set_default_gpu(gpu_mem_bytes_by_id: Dict[int, int]) -> None:

@@ -120,6 +120,10 @@ class BaseModelDeployment:
     #: made while choosing what to evict.
     CACHEABLE: bool = True
 
+    #: How long ``run`` waits for a stopped request's thread to exit before it
+    #: restarts the replica. Covers a sandboxed thread's wait for its runner.
+    THREAD_EXIT_SECONDS: float = 10.0
+
     def __init__(
         self,
         model_key: MODEL_KEY,
@@ -341,6 +345,7 @@ class BaseModelDeployment:
         scope = block_scope()
         scope.__enter__()
         fatal = False
+        thread = None
         url = None
         # The result itself, when it is going back over the socket rather than
         # through the object store. Mutually exclusive with `url`.
@@ -366,7 +371,7 @@ class BaseModelDeployment:
             # Run the block on a thread of its own (why: run_on_own_thread), raced
             # against the timeout and the cancel signal. execute() returns
             # (result_blob, deserialize_ms).
-            job = run_on_own_thread(
+            job, thread = run_on_own_thread(
                 lambda: self.execute(request), name=f"execute-{request.id}"
             )
             kill = asyncio.create_task(self.kill_switch.wait())
@@ -490,6 +495,11 @@ class BaseModelDeployment:
             )
             return
         finally:
+            # Unwinding, a stopped thread clears the model's interleaver, so the
+            # next request waits for it; one that does not exit restarts the replica.
+            if thread is not None and thread.is_alive():
+                await asyncio.to_thread(thread.join, self.THREAD_EXIT_SECONDS)
+                fatal = fatal or thread.is_alive()
             # Undo this request's linecache + nnsight SOURCES/BLOCKS mutations so
             # nothing it registered outlives it, then reclaim per-request state — or
             # restart on a fatal, CUDA-context-corrupting error.
