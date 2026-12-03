@@ -547,7 +547,7 @@ class BaseModelDeployment:
         buffer = io.BytesIO()
         # torch.load never checks the CRC32, and this option is per thread.
         torch.serialization.set_crc32_options(False)
-        torch.save(saved, buffer, pickle_module=cpu_pickle_module(), pickle_protocol=4)
+        torch.save(saved, buffer, pickle_module=cpu_pickle_module())
         return buffer.getvalue(), deserialize_ms
 
     def commit(self) -> None:

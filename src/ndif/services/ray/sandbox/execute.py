@@ -88,7 +88,7 @@ def _run(link, blob: bytes, compress: bool, dtype: str, env: "dict | None" = Non
             buffer = io.BytesIO()
             # torch.load never checks the CRC32, and this option is per thread.
             torch.serialization.set_crc32_options(False)
-            torch.save(saved, buffer, pickle_module=cpu_pickle_module(), pickle_protocol=4)
+            torch.save(saved, buffer, pickle_module=cpu_pickle_module())
         except Exception as error:
             # Format the traceback here, where it's live: an exception loses its
             # __traceback__ when cloudpickled across the socket. A worker error already
