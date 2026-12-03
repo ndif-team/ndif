@@ -174,6 +174,10 @@ class BaseModelDeployment:
         self.runtime_context = ray.get_runtime_context()
 
         self.model = self.load_from_disk()
+        # The first request's imports, so the freeze below covers them.
+        from .....common.providers.redis import RedisProvider  # noqa: F401
+        from .....common.schema.request import BackendRequestModel  # noqa: F401
+
         # Move the loaded model's objects (hundreds of thousands) out of the
         # collector's reach so the full gc.collect in cleanup() no longer scans
         # them on every request. Nothing per-request exists yet, so nothing
@@ -447,14 +451,16 @@ class BaseModelDeployment:
             # Hand the result straight back on the COMPLETED response when it is
             # small enough (and there is a socket to hand it to). A non-blocking
             # request has no live channel, so it always goes to the object store.
-            blob = self.prepare_result(request, data)
+            blob = await asyncio.to_thread(self.prepare_result, request, data)
+            # Drop the uncompressed result before the upload; the future holds it too.
+            data = job = done = None
             if (
                 request.session_id
                 and len(blob) <= ObjectStoreProvider.max_socket_result_bytes
             ):
                 inline = blob
             else:
-                url = self.upload_bytes(request, blob)
+                url = await asyncio.to_thread(self.upload_bytes, request, blob)
             upload_ms = elapsed_ms(upload_started)
         except CachedActorError:
             # Eviction, not a failure of the request. Propagate so the queue
@@ -550,7 +556,7 @@ class BaseModelDeployment:
         saved = execute_traced_block(tracer, self.dtype)
 
         buffer = io.BytesIO()
-        torch.save(saved, buffer, pickle_module=cpu_pickle_module())
+        torch.save(saved, buffer, pickle_module=cpu_pickle_module(), pickle_protocol=4)
         return buffer.getvalue(), deserialize_ms
 
     def commit(self) -> None:
@@ -743,10 +749,10 @@ class BaseModelDeployment:
         one was taken.
         """
         # Match the request's compression so the client decompresses correctly.
-        # zstd level 3: near-lz4 speed with a better ratio — a good balance for
+        # zstd level 1: near-lz4 speed with a better ratio — a good balance for
         # the large tensor blobs here (the client unzips under request.compress).
         if request.compress:
-            data = zstandard.ZstdCompressor(level=3).compress(data)
+            data = zstandard.ZstdCompressor(level=1).compress(data)
 
         RequestResponseSizeMetric.update(
             model_key=self.model_key,
