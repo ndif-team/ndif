@@ -1,9 +1,4 @@
-"""A model actor compresses and uploads a result off its event loop.
-
-`run` shares the actor's loop with `cancel()` and `to_cache`, and a large result
-takes seconds to compress and upload. A cancel that arrives meanwhile is served
-at once, and the request, whose block has already finished, still completes.
-"""
+"""A model actor compresses and uploads a result off its event loop."""
 
 from __future__ import annotations
 

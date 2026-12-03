@@ -6,11 +6,6 @@ sandbox runner — and only *text* crosses the runner's socket. Sharing the
 exception classes is what keeps the two paths saying the same thing; the runner
 builds one and sends ``str(...)`` of it.
 
-The runner cannot go further and share the *call* (``BackendRequestModel``'s
-deserialize): importing ``ndif.common.schema.request`` connects Redis and loads
-the InfluxDB client at import, which would happen in every pooled runner
-process. So this module must stay import-cheap and free of side effects.
-
 Each class builds its own message from the facts it is given, so there is one
 place per failure that decides both what it *is* and how it *reads*.
 """
