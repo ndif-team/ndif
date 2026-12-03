@@ -304,18 +304,24 @@ def gpu_baselines(gpu_mem_bytes_by_id: Dict[int, int]) -> Dict[int, int]:
     return baselines
 
 
-def gpu_peaks(baselines: Dict[int, int]) -> Dict[int, Tuple[int, int]]:
-    """Read each device's peak allocation since ``gpu_baselines``.
+def gpu_peaks(baselines: Dict[int, int]) -> Dict[int, Tuple[int, int, int]]:
+    """Read each device's peak allocation and peak reservation since
+    ``gpu_baselines``.
 
-    Returns ``{gpu_id: (baseline_bytes, peak_bytes)}`` — the difference is the
-    extra memory the just-finished request drove on top of the resident weights.
+    Returns ``{gpu_id: (baseline_bytes, peak_bytes, peak_reserved_bytes)}`` —
+    peak minus baseline is the extra memory the just-finished request drove on
+    top of the resident weights; reserved is what the per-process cap counts.
     """
     import torch
 
-    per_device: Dict[int, Tuple[int, int]] = {}
+    per_device: Dict[int, Tuple[int, int, int]] = {}
     for gpu_id, baseline in baselines.items():
         try:
-            per_device[gpu_id] = (baseline, torch.cuda.max_memory_allocated(gpu_id))
+            per_device[gpu_id] = (
+                baseline,
+                torch.cuda.max_memory_allocated(gpu_id),
+                torch.cuda.max_memory_reserved(gpu_id),
+            )
         except Exception:
             continue
     return per_device
@@ -390,7 +396,7 @@ def alloc_shortfall() -> "Dict[str, int] | None":
 
 
 def request_meta(
-    per_device: Dict[int, Tuple[int, int]],
+    per_device: Dict[int, Tuple[int, int, int]],
     gpu_mem_bytes_by_id: Dict[int, int],
     exec_ms: "float | None",
     exception: "BaseException | None" = None,
@@ -414,9 +420,11 @@ def request_meta(
     - ``max_mem_by_gpu`` — bytes this request drove *on top of the resident
       weights* (peak minus baseline), per device. Not the device's total usage:
       the weights are the actor's, not the request's.
-    - ``max_mem_pct_by_gpu`` — that figure against the headroom the request
-      actually had (this actor's assigned bytes on the card, less the weights
-      already sitting in them), so 100% means it filled what was left for it.
+    - ``max_mem_pct_by_gpu`` — the peak *reserved* bytes above the same
+      baseline, against the headroom the request actually had (this actor's
+      assigned bytes on the card, less the weights already sitting in them), so
+      100% means it filled what was left for it. Reserved, because that is what
+      the per-process cap counts.
     - ``max_memory_usage`` — the worst-pressured single device's bytes, for a
       caller that just wants one number.
 
@@ -431,7 +439,7 @@ def request_meta(
     """
     by_gpu: Dict[str, int] = {}
     pct_by_gpu: Dict[str, float] = {}
-    for gpu_id, (baseline, peak) in per_device.items():
+    for gpu_id, (baseline, peak, reserved) in per_device.items():
         used = max(peak - baseline, 0)
         by_gpu[str(gpu_id)] = used
         # Headroom is what this actor was assigned on the card minus what its
@@ -440,7 +448,7 @@ def request_meta(
         # dividing by it.
         headroom = gpu_mem_bytes_by_id.get(gpu_id, 0) - baseline
         pct_by_gpu[str(gpu_id)] = (
-            round(used / headroom * 100, 2) if headroom > 0 else 0.0
+            round((reserved - baseline) / headroom * 100, 2) if headroom > 0 else 0.0
         )
 
     meta: Dict[str, Any] = {

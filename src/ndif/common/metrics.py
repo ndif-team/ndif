@@ -94,8 +94,11 @@ class GPUMemMetric(Metric):
     the peak counter and snapshots the baseline before running the request, then
     reads the peak afterward. ``extra_bytes = peak - baseline`` is the request's
     own activation/allocation footprint on top of the resident weights.
+    ``peak_reserved_bytes`` is the most the allocator held at once, weights
+    included, which is what the per-process cap counts.
 
-    Pass ``per_device`` as ``{gpu_index: (baseline_bytes, peak_bytes)}``; one
+    Pass ``per_device`` as
+    ``{gpu_index: (baseline_bytes, peak_bytes, peak_reserved_bytes)}``; one
     point is emitted per device, tagged with ``gpu_index``.
     """
 
@@ -107,12 +110,16 @@ class GPUMemMetric(Metric):
         *,
         model_key: str,
         request_id: str,
-        per_device: Dict[int, Tuple[int, int]],
+        per_device: Dict[int, Tuple[int, int, int]],
         api_key: Optional[str] = None,
         email: Optional[str] = None,
         replica_id: Optional[str] = None,
     ) -> None:
-        for gpu_index, (baseline_bytes, peak_bytes) in per_device.items():
+        for gpu_index, (
+            baseline_bytes,
+            peak_bytes,
+            peak_reserved_bytes,
+        ) in per_device.items():
             cls._emit(
                 tags={
                     "model_key": model_key,
@@ -126,6 +133,7 @@ class GPUMemMetric(Metric):
                     "baseline_bytes": int(baseline_bytes),
                     "peak_bytes": int(peak_bytes),
                     "extra_bytes": int(peak_bytes - baseline_bytes),
+                    "peak_reserved_bytes": int(peak_reserved_bytes),
                 },
             )
 

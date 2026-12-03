@@ -59,8 +59,9 @@ class TestRequestMeta:
 
     # One assigned card, 40 GB of it, holding 30 GB of weights: 10 GB of headroom.
     ONE_CARD = {0: 40 * GB}
-    # The request peaked 2 GB above the resident weights — a fifth of its headroom.
-    ONE_PEAK = {0: (30 * GB, 32 * GB)}
+    # The request peaked 2 GB allocated and 4 GB reserved above the resident
+    # weights.
+    ONE_PEAK = {0: (30 * GB, 32 * GB, 34 * GB)}
 
     # -- the per-device figures --------------------------------------------
 
@@ -70,13 +71,17 @@ class TestRequestMeta:
         assert meta["max_mem_by_gpu"] == {"0": 2 * self.GB}
 
     def test_percent_is_against_the_headroom_the_request_had(self):
-        # 2 GB of the 10 GB left over once the weights are subtracted.
+        # 4 GB reserved of the 10 GB left over once the weights are subtracted:
+        # the cap counts reserved bytes, not allocated ones.
         meta = request_meta(self.ONE_PEAK, self.ONE_CARD, exec_ms=1000)
-        assert meta["max_mem_pct_by_gpu"] == {"0": 20.0}
+        assert meta["max_mem_pct_by_gpu"] == {"0": 40.0}
 
     def test_scalar_is_the_worst_pressured_device(self):
         meta = request_meta(
-            {0: (30 * self.GB, 31 * self.GB), 1: (30 * self.GB, 34 * self.GB)},
+            {
+                0: (30 * self.GB, 31 * self.GB, 31 * self.GB),
+                1: (30 * self.GB, 34 * self.GB, 34 * self.GB),
+            },
             {0: 40 * self.GB, 1: 40 * self.GB},
             exec_ms=1000,
         )
@@ -86,7 +91,9 @@ class TestRequestMeta:
     def test_freed_memory_does_not_go_negative(self):
         # A peak below the baseline means the block freed weights-adjacent memory;
         # a negative footprint is meaningless, so it floors at zero.
-        meta = request_meta({0: (30 * self.GB, 29 * self.GB)}, self.ONE_CARD, exec_ms=1)
+        meta = request_meta(
+            {0: (30 * self.GB, 29 * self.GB, 30 * self.GB)}, self.ONE_CARD, exec_ms=1
+        )
         assert meta["max_mem_by_gpu"] == {"0": 0}
         assert meta["max_mem_pct_by_gpu"] == {"0": 0.0}
 
@@ -104,13 +111,15 @@ class TestRequestMeta:
 
     def test_no_headroom_reports_zero_percent_rather_than_dividing(self):
         # Weights already fill the assignment — the percentage has no denominator.
-        meta = request_meta({0: (40 * self.GB, 41 * self.GB)}, self.ONE_CARD, exec_ms=1)
+        meta = request_meta(
+            {0: (40 * self.GB, 41 * self.GB, 41 * self.GB)}, self.ONE_CARD, exec_ms=1
+        )
         assert meta["max_mem_pct_by_gpu"] == {"0": 0.0}
         assert meta["max_mem_by_gpu"] == {"0": self.GB}  # the bytes are still real
 
     def test_unknown_assignment_reports_zero_percent(self):
         # gpu_peaks saw a device the actor has no budget recorded for.
-        meta = request_meta({3: (0, self.GB)}, self.ONE_CARD, exec_ms=1)
+        meta = request_meta({3: (0, self.GB, self.GB)}, self.ONE_CARD, exec_ms=1)
         assert meta["max_mem_pct_by_gpu"] == {"3": 0.0}
 
     def test_no_cuda_still_reports(self):
