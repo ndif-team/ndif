@@ -76,6 +76,26 @@ class ArchitectureMismatchError(RequestError):
         )
 
 
+class UnpicklableSaveError(RequestError):
+    """A value the block saved cannot be pickled into the result."""
+
+    def __init__(self, name: str, value: object, cause: BaseException) -> None:
+        super().__init__(
+            f"The saved variable '{name}' ({type(value).__name__}) could not be "
+            f"sent back: {cause}. Save a value that can be pickled instead."
+        )
+
+
+class ResultUploadError(RequestError):
+    """The object store did not take a finished request's result."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Your job finished, but the server could not store its result. "
+            "Try again."
+        )
+
+
 class UntrustedOnCPUError(RequestError):
     """An untrusted request reached a model that is not on a GPU.
 

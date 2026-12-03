@@ -18,7 +18,7 @@ import pytest
 # instead, as test_placement.py does for the server's own dependencies.
 pytest.importorskip("nnsight", reason="the wire models subclass nnsight's")
 
-from ndif.common.errors import RequestError
+from ndif.common.errors import UnpicklableSaveError
 from ndif.common.schema.request import BackendRequestModel
 from ndif.common.schema.response import Status
 from ndif.services.ray.deployments.modeling.util import (
@@ -413,7 +413,7 @@ class TestSerializeSaved:
         import torch
 
         saved = {"h": torch.ones(2), "g": (i for i in range(3))}
-        with pytest.raises(RequestError) as caught:
+        with pytest.raises(UnpicklableSaveError) as caught:
             serialize_saved(saved)
         assert str(caught.value) == (
             "The saved variable 'g' (generator) could not be sent back: cannot "

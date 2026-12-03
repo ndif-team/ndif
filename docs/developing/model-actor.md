@@ -259,8 +259,7 @@ shards prove they can *build* a block before rank 0 commits to a forward pass.
   appears in the result.
 - `serialize_saved` (`src/ndif/services/ray/deployments/modeling/util.py`) `torch.save`s
   them with `cpu_pickle_module()`, a `pickle` stand-in whose `Pickler` relocates
-  CUDA tensors to CPU first, yielding materially smaller blobs. A value that cannot
-  be pickled fails the request with a `RequestError` naming the saved variable.
+  CUDA tensors to CPU first, yielding materially smaller blobs.
 
 ### Statuses, logs, and errors
 

@@ -11,7 +11,7 @@ import re
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Dict, Tuple
 
-from .....common.errors import RequestError
+from .....common.errors import UnpicklableSaveError
 
 if TYPE_CHECKING:
     from .....common.schema.request import BackendRequestModel
@@ -720,10 +720,6 @@ def serialize_saved(saved: Dict[str, Any]) -> bytes:
             try:
                 torch.save(value, io.BytesIO(), pickle_module=cpu_pickle_module())
             except TypeError as error:
-                raise RequestError(
-                    f"The saved variable '{name}' ({type(value).__name__}) could "
-                    f"not be sent back: {error}. Save a value that can be pickled "
-                    "instead."
-                ) from error
+                raise UnpicklableSaveError(name, value, error) from error
         raise
     return buffer.getvalue()

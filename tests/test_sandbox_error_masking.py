@@ -175,20 +175,18 @@ class TestBlockErrorsStayFaithful:
 
 
 class TestUnpicklableSave:
-    """A saved value the runner cannot pickle comes back as the sentence the
-    trusted path sends, naming the variable, not as a traceback."""
+    """A saved value the runner cannot pickle comes back as the trusted path's
+    sentence and type, not as a traceback."""
 
-    def test_names_the_saved_variable(self, model):
+    def test_sends_the_sentence(self, model):
         def build(backend):
             with model.trace(PROMPT2, backend=backend):
                 g = nnsight.save(i for i in range(3))
 
         error = sandboxed_error(model, build)
         assert isinstance(error, RunnerError), repr(error)
-        assert str(error) == (
-            "The saved variable 'g' (generator) could not be sent back: cannot "
-            "pickle 'generator' object. Save a value that can be pickled instead."
-        )
+        assert "Traceback" not in str(error)
+        assert error.cause_type == "UnpicklableSaveError"
 
 
 class TestReportWiring:

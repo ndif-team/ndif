@@ -27,7 +27,7 @@ from nnsight.schema.response import Status
 from nnsight.tracing.globals import block_scope
 from nnsight.tracing.util import clean_traceback, filter_traceback
 
-from .....common.errors import RequestError
+from .....common.errors import RequestError, ResultUploadError
 from .....common.metrics import (
     ExecutionTimeMetric,
     GPUMemMetric,
@@ -770,10 +770,7 @@ class BaseModelDeployment:
             ObjectStoreProvider.put(key, data)
         except Exception as error:
             # The store's own error names its endpoint, which is internal.
-            raise RequestError(
-                "Your job finished, but the server could not store its result. "
-                "Try again."
-            ) from error
+            raise ResultUploadError() from error
 
         return ObjectStoreProvider.presigned_get(key)
 
