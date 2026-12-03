@@ -105,19 +105,13 @@ class SandboxModelDeployment(BaseModelDeployment):
         # no work outstanding on the memory it shares with this actor.
         settled = False
         try:
-            # The dtype rides along because the runner has no *loaded* model to
-            # ask, and runs the block under the same autocast bracket this actor
-            # would. The env rides along for the opposite reason: the runner does
-            # have a weightless model, and the env can reshape its tree (a PEFT
-            # adapter), which the ids in the payload are about to be resolved
-            # against. The base applied the same dict to this actor's model
-            # moments ago.
-            link.send(
-                Payload(request.payload, request.compress, str(self.dtype), request.env)
-            )
+            # The env rides along because the runner has a weightless model,
+            # and the env can reshape its tree (a PEFT adapter), which the ids in
+            # the payload are about to be resolved against. The base applied the
+            # same dict to this actor's model moments ago.
+            link.send(Payload(request.payload, request.compress, request.env))
             driver = SandboxDriver(
                 self.model,
-                self.dtype,
                 # The one thing a driver can't know: where a runner's stdout
                 # goes. Here it is this request's client.
                 on_log=lambda text: request.respond(Status.LOG, text),

@@ -607,121 +607,18 @@ class TestTheTwoExecutorsAreOne:
 
         assert "block_scope" in inspect.getsource(execute.run)
 
-    def test_the_host_brackets_the_forward_it_drives(self):
-        # The half that is easy to miss: the runner brackets its own work, but
-        # under the sandbox the model's *forward* runs in the host process,
-        # driven over a socket, so it needs the region too. Whether that region
-        # is the *right* one is measured in test_sandbox_conformance.py.
-        import inspect
-
-        from ndif.services.ray.sandbox import driver
-
-        source = inspect.getsource(driver.SandboxDriver.interleave)
-        assert "request_dtype" in source
-
-    def test_no_execution_path_builds_its_own_region(self):
-        # Not "there is exactly one torch.autocast in the tree" -- that breaks on
-        # the first legitimate unrelated use. The property is that the three
-        # places running a request all reach for the shared one.
-        import inspect
-
-        from ndif.services.ray.deployments.modeling import base, nns
-        from ndif.services.ray.sandbox import adapters, driver, execute, model, worker
-
-        for module in (execute, worker, adapters, driver, model, base):
-            source = inspect.getsource(module)
-            assert "torch.autocast" not in source, (
-                f"{module.__name__} builds its own autocast region instead of "
-                "calling nns.request_dtype"
-            )
-        assert "torch.autocast" in inspect.getsource(nns.request_dtype)
-
-    def test_the_dtype_reaches_the_runner(self):
-        # It has no model to ask, so the host has to ship it -- without which
-        # `execute_traced_block` would autocast to the wrong thing, or nothing.
-        import inspect
-
-        from ndif.services.ray.sandbox import execute, model, runner
-
-        assert "dtype" in inspect.signature(execute.run).parameters
-        assert "str(self.dtype)" in inspect.getsource(
-            model.SandboxModelDeployment.run_in_runner
-        )
-        assert "dtype" in inspect.getsource(runner.Runner.handle)
-
-
-class TestDtypeResolution:
-    """The dtype crosses a socket and a command line as a string."""
-
-    @pytest.mark.parametrize("given", ["bfloat16", "torch.bfloat16"])
-    def test_both_spellings_resolve(self, given):
-        import torch
-
-        from ndif.services.ray.deployments.modeling.util import resolve_dtype
-
-        assert resolve_dtype(given) is torch.bfloat16
-
-    def test_a_torch_dtype_round_trips_through_str(self):
-        # The trap this exists for: `str(torch.bfloat16)` is "torch.bfloat16",
-        # which the obvious `getattr(torch, name)` cannot resolve.
-        import torch
-
-        from ndif.services.ray.deployments.modeling.util import resolve_dtype
-
-        for dtype in (torch.bfloat16, torch.float16, torch.float32):
-            assert resolve_dtype(str(dtype)) is dtype
-
-    def test_nonsense_is_refused(self):
-        from ndif.services.ray.deployments.modeling.util import resolve_dtype
-
-        with pytest.raises(ValueError, match="Unknown torch dtype"):
-            resolve_dtype("float3")
-
 
 class TestQuantizedDtypes:
     """A deployment can name a quantization where it names a dtype.
 
-    The split these check: what the weights are **held** as stays a name, because
-    no ``torch.dtype`` describes a 4-bit weight, and it is the name the loader
-    needs to build a quantizer config. What the model **computes** in is a real
-    dtype, and is what user execution autocasts to.
+    What the weights are **held** as stays a name, because no ``torch.dtype``
+    describes a 4-bit weight, and it is the name the loader needs to build a
+    quantizer config.
 
-    Getting this backwards is quiet in both directions. Load with the resolved
-    dtype and the quantization is silently dropped -- the model loads at full
-    width onto a GPU allocation sized for a quarter of it. Autocast with the
-    name and there is no dtype to autocast to at all.
+    Getting this wrong is quiet. Load with a resolved dtype and the quantization
+    is silently dropped -- the model loads at full width onto a GPU allocation
+    sized for a quarter of it.
     """
-
-    @pytest.mark.parametrize(
-        "name,expected",
-        [
-            ("nf4", "bfloat16"),
-            ("int4", "bfloat16"),
-            ("4bit", "bfloat16"),
-            ("fp8", "bfloat16"),
-            # bitsandbytes implements LLM.int8() in float16; nnsight's table
-            # says so and this must follow it rather than assume the default.
-            ("int8", "float16"),
-            ("8bit", "float16"),
-        ],
-    )
-    def test_a_quantization_resolves_to_its_compute_dtype(self, name, expected):
-        import torch
-
-        from ndif.services.ray.deployments.modeling.util import resolve_dtype
-
-        assert resolve_dtype(name) is getattr(torch, expected)
-
-    def test_the_names_come_from_nnsight(self):
-        # One table, so a format added to nnsight is understood here without a
-        # second list to keep in step -- and so sizing a deployment and loading
-        # it can never accept different sets.
-        from nnsight.modeling.quantization import QUANTIZATIONS
-
-        from ndif.services.ray.deployments.modeling.util import resolve_dtype
-
-        for name in QUANTIZATIONS:
-            assert resolve_dtype(name) is not None
 
     def test_the_actor_keeps_the_name_it_was_given(self):
         import inspect
@@ -730,7 +627,6 @@ class TestQuantizedDtypes:
 
         source = inspect.getsource(base.BaseModelDeployment.__init__)
         assert "self.dtype_name = dtype" in source
-        assert "self.dtype = resolve_dtype(dtype)" in source
 
     def test_the_loader_is_handed_the_name_not_the_resolved_dtype(self):
         import inspect
@@ -753,15 +649,13 @@ class TestQuantizedDtypes:
         assert "dtype=self.dtype_name" in source
         assert "self.model_key, self.dtype_name" in source
 
-    def test_the_shard_loads_by_name_and_autocasts_by_dtype(self):
+    def test_the_shard_loads_by_name(self):
         import inspect
 
         from ndif.services.ray.tp import shard
 
         source = inspect.getsource(shard.main)
         assert "args.model_key, args.dtype" in source
-        assert "dtype = resolve_dtype(args.dtype)" in source
-        assert "execute_traced_block(tracer, dtype)" in source
 
 
 class TestDrainingTheGroup:

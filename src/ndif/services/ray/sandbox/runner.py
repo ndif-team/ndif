@@ -94,9 +94,7 @@ def preload_cuda() -> None:
     """Start CUDA on the card the model starts on, and make it this process's
     current card, so the request's first CUDA calls land where CUDA already is.
 
-    The first thing a request does with CUDA is ``request_dtype``'s autocast
-    asking whether the card supports bf16, so that is asked here too, and one
-    small tensor is made, so the first one the block makes is not the first
+    One small tensor is made, so the first one the block makes is not the first
     this process allocates.
     """
     import torch
@@ -105,7 +103,6 @@ def preload_cuda() -> None:
         return
     try:
         torch.cuda.set_device(CUDA_DEVICE)
-        torch.cuda.is_bf16_supported()
         torch.ones(2, device="cuda").add_(1)
     except Exception as error:
         # A card with no room for another context, most likely. The runner
@@ -227,9 +224,7 @@ class Runner:
         adapters.serve(link)
         with contextlib.redirect_stdout(Writer(link)):
             with contextlib.redirect_stderr(Writer(link)):
-                execute.run(
-                    link, payload.blob, payload.compress, payload.dtype, payload.env
-                )
+                execute.run(link, payload.blob, payload.compress, payload.env)
 
 
 def serve_template(path: str, parent: int) -> None:

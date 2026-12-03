@@ -112,7 +112,7 @@ Replace `execute` only and you get all of this for free. Go further and keep it:
    block's frame. Reuse `execute_traced_block` and the shared `cpu_pickle_module`
    (`src/ndif/services/ray/deployments/modeling/nns.py`,
    `src/ndif/services/ray/deployments/modeling/util.py`) so the blob format and the
-   autocast region are identical.
+   save collection are identical.
 4. **Be interruptible.** `run` calls `interrupt()` on timeout or cancel and returns
    *without waiting for the thread*. If your executor can block outside Python (a
    socket `recv`, a subprocess), `interrupt()` must unblock it.

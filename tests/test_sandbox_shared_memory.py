@@ -230,8 +230,8 @@ def run_watched(model, blob):
     send_frame = wire.send_frame
     wire.send_frame = lambda sock, data: (sizes.append(len(data)), send_frame(sock, data))
     try:
-        link.send(Payload(blob, False, "torch.float32", {}))
-        data, _ = driver.SandboxDriver(model, torch.float32).pump(link)
+        link.send(Payload(blob, False, {}))
+        data, _ = driver.SandboxDriver(model).pump(link)
         return torch.load(io.BytesIO(data), weights_only=False), sizes, link
     finally:
         wire.send_frame = send_frame
@@ -351,9 +351,9 @@ def test_a_runner_killed_mid_request_leaves_the_host_as_it_was(frozen):
 
     threading.Thread(target=kill, daemon=True).start()
     try:
-        link.send(Payload(capture.blob, False, "torch.float32", {}))
+        link.send(Payload(capture.blob, False, {}))
         with pytest.raises(ConnectionError):
-            driver.SandboxDriver(model, torch.float32).pump(link)
+            driver.SandboxDriver(model).pump(link)
     finally:
         link.close()
         sandbox.stop()

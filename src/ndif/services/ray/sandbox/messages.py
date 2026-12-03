@@ -37,14 +37,12 @@ from typing import Any, Optional
 class Payload:
     """The request. The first message; starts the block.
 
-    ``dtype`` is the model's, sent because the runner has no loaded model to ask.
     ``env`` is the request's environment, applied to the runner's meta model so
     its tree matches the host's.
     """
 
     blob: bytes
     compress: bool
-    dtype: str
     env: Optional[dict] = None
 
 

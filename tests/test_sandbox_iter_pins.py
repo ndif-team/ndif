@@ -89,9 +89,9 @@ def run_sandboxed(model, blob: bytes):
     sandbox = host.spawn(model_key=model.to_model_key())
     link = sandbox.connection()
     try:
-        # The message run_in_runner sends: blob, compress, dtype, env.
-        link.send(Payload(blob, False, "torch.float32", {}))
-        data, _ = SandboxDriver(model, torch.float32).pump(link)
+        # The message run_in_runner sends: blob, compress, env.
+        link.send(Payload(blob, False, {}))
+        data, _ = SandboxDriver(model).pump(link)
         return torch.load(io.BytesIO(data), weights_only=False)
     finally:
         link.close()

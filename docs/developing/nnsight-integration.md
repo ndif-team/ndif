@@ -124,23 +124,19 @@ in `src/ndif/services/ray/deployments/modeling/nns.py`:
 
 ```python
 seed_block(seed)
-with request_dtype(dtype):
-    inc()
-    try:
-        tracer.execute(tracer.info.code)
-        saves = _saves()
-        saved = {
-            name: value
-            for name, value in tracer.info.frame.f_locals.items()
-            if id(value) in saves
-        }
-    finally:
-        dec()
+inc()
+try:
+    tracer.execute(tracer.info.code)
+    saves = _saves()
+    saved = {
+        name: value
+        for name, value in tracer.info.frame.f_locals.items()
+        if id(value) in saves
+    }
+finally:
+    dec()
 ```
 
-- `request_dtype` is the autocast region (half precision on CUDA only, with
-  `cache_enabled=False` so a block that trains sees updated weights). The sandbox
-  host enters the same region around the forward it drives.
 - `inc()`/`dec()` bracket a trace scope the way the client's `Tracer.__exit__` does,
   so `nnsight.save()` records into this thread's save set. `_saves()` is a set of
   **object ids**; intersecting it with the frame's locals returns each saved value

@@ -179,9 +179,7 @@ runner from the pool, opens its socket, and sends the block plus everything the
 runner needs to reproduce this actor's conditions:
 
 ```python
-link.send(
-    Payload(request.payload, request.compress, str(self.dtype), request.env)
-)
+link.send(Payload(request.payload, request.compress, request.env))
 ```
 
 - **Trusted** — the base implementation runs: deserialize the block against the

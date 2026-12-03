@@ -7,8 +7,7 @@ side:
 * **Load the same way.** Every rank builds the model with the same call, so the
   shards agree on the module tree and the collectives line up.
 * **Run the block the same way.** Building and running it come from
-  ``deployments.modeling.nns``, shared with the non-parallel actor — the autocast
-  dtype in particular has to match, or the ranks reduce different dtypes.
+  ``deployments.modeling.nns``, shared with the non-parallel actor.
 
 Nothing here may branch on rank except where a collective genuinely has a root
 (the abort flag's source).

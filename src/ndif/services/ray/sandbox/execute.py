@@ -17,13 +17,12 @@ from nnsight.tracing.globals import block_scope
 from ....common.errors import RequestError
 from ....common.schema.request import BackendRequestModel
 from ..deployments.modeling.nns import execute_traced_block
-from ..deployments.modeling.util import cpu_pickle_module, resolve_dtype
+from ..deployments.modeling.util import cpu_pickle_module
 from .messages import End, Failed
 from .meta import PERSISTENT_OBJECTS, IPCCloudUnpickler, set_env
 
 
-def run(link, blob: bytes, compress: bool = False, dtype: str = "float32",
-        env: "dict | None" = None) -> None:
+def run(link, blob: bytes, compress: bool = False, env: "dict | None" = None) -> None:
     """Deserialize the request in this process and execute it; interleave over IPC.
 
     Runs as the runner's user code: ``link`` is the socket to the host. Model calls
@@ -32,11 +31,6 @@ def run(link, blob: bytes, compress: bool = False, dtype: str = "float32",
     ``nnsight.save()``-marked values (ready for the host to upload as-is, no pickle
     round-trip) plus ``deserialize_ms`` — deserialize happens here, so the host
     can't time that phase itself.
-
-    ``dtype`` is the model's, shipped from the host because this process has no
-    model to ask. It matters: the block runs under the same autocast bracket the
-    in-process path uses, and without it an untrusted submission computed at
-    different numerics from the identical trusted one.
 
     ``env`` is the request's per-request environment, the same dict the host
     applied to the loaded model just before this — see :func:`set_env` for why
@@ -52,10 +46,10 @@ def run(link, blob: bytes, compress: bool = False, dtype: str = "float32",
     # load-bearing, because the failure it prevents is a block silently running
     # the *previous* request's code (see nnsight's `block_scope`).
     with block_scope():
-        _run(link, blob, compress, dtype, env)
+        _run(link, blob, compress, env)
 
 
-def _run(link, blob: bytes, compress: bool, dtype: str, env: "dict | None" = None) -> None:
+def _run(link, blob: bytes, compress: bool, env: "dict | None" = None) -> None:
     try:
         # Before deserializing, not after: the map the unpickler resolves against
         # has to describe the tree this request asked for.
@@ -80,11 +74,10 @@ def _run(link, blob: bytes, compress: bool, dtype: str, env: "dict | None" = Non
         terminal = Failed(str(error), type(error).__name__)
     else:
         try:
-            # The shared executor, not a copy of it: the autocast bracket and the
-            # save collection have to be identical to the in-process path, or the
-            # same block returns different numbers depending on whether the
-            # request was trusted.
-            saved = execute_traced_block(tracer, resolve_dtype(dtype))
+            # The shared executor, not a copy of it: the save collection has to
+            # be identical to the in-process path, or the same block returns
+            # different values depending on whether the request was trusted.
+            saved = execute_traced_block(tracer)
             buffer = io.BytesIO()
             torch.save(saved, buffer, pickle_module=cpu_pickle_module())
         except Exception as error:

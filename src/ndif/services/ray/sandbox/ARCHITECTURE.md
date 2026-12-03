@@ -101,7 +101,7 @@ across a process boundary.
 2. **Ship the payload.** `run_in_runner` refuses a model that is not on a GPU
    (`UntrustedOnCPUError`), acquires a warm runner from the `Pool`, opens a
    `Link` to it, and sends a `Payload`: the serialized tracer blob, plus the few
-   things the runner cannot ask a loaded model for (`compress`, `dtype`, `env`).
+   things the runner cannot ask a loaded model for (`compress`, `env`).
    That's the whole handoff; there's no bootstrap closure.
 
 3. **Runner executes.** The runner's `handle` receives the `Payload` and calls

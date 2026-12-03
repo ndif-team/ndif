@@ -319,8 +319,8 @@ per complete line; stderr because `warnings.warn` goes there), and calls
 `src/ndif/services/ray/sandbox/execute.py` `run` applies the request's env
 (`set_env`), deserializes with `BackendRequestModel.deserialize`, passing
 `IPCCloudUnpickler` with the request's link bound, runs the block
-through the in-process path's own `execute_traced_block` (same autocast bracket,
-same save collection), and `torch.save`s the saved values with the shared
+through the in-process path's own `execute_traced_block` (same save collection),
+and `torch.save`s the saved values with the shared
 `src/ndif/services/ray/deployments/modeling/util.py` `cpu_pickle_module` — so the
 host uploads the bytes as-is. Tracebacks don't survive serialization, so an
 exception is **formatted here** (preferring the worker's `__intervention_tb__`)
@@ -403,10 +403,10 @@ trace's edits, starts every worker so each parks on its first location, ships
 `Interleave` with the raw per-invoke inputs, then hands the link to
 `IPCInterleaver.pump` until `Done`. On the host, `SandboxDriver.interleave` builds
 one proxy per park (`_build_proxies`, which answers their control requests), installs
-them as the model interleaver's mediators, enters `request_dtype(dtype)` and the
-interleaver, assembles the inputs (`_assemble`: trace-level kwargs win; host-built
-tensors are moved by `_to_device`), runs `fn(...)` for real, serves the return
-value at `"result"`, checks for dangling workers, and sends `Done`.
+them as the model interleaver's mediators, enters the interleaver, assembles the
+inputs (`_assemble`: trace-level kwargs win; host-built tensors are moved by
+`_to_device`), runs `fn(...)` for real, serves the return value at `"result"`,
+checks for dangling workers, and sends `Done`.
 
 ### One read and one swap
 
@@ -587,10 +587,6 @@ nnsight machinery, which is what keeps it aligned with the in-process path.
 
 ## Gotchas
 
-- **Both sides autocast.** The runner brackets the block and `SandboxDriver`
-  brackets the forward it drives, each at the model's dtype (`request_dtype`).
-  Without the host half the model's own arithmetic runs uncast and untrusted
-  results diverge from trusted ones.
 - **A tensor the host makes goes to the model's device itself.** `_to_device`
   covers what the batcher and tokenizer build on the host, which never crosses
   the socket. A shared tensor is on the card its owner put it on.

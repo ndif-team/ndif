@@ -50,7 +50,6 @@ from .util import (
     redispatch,
     request_meta,
     reset_process_limits,
-    resolve_dtype,
     run_on_own_thread,
     set_default_gpu,
     set_process_limits,
@@ -142,17 +141,7 @@ class BaseModelDeployment:
         self.replica_id = replica_id
         self.execution_timeout = execution_timeout
         self.gpu_mem_bytes_by_id = gpu_mem_bytes_by_id or {}
-        # Two halves of one setting, because a quantization is not a torch.dtype.
-        #
-        # `dtype_name` is what was asked for and what the loader is handed:
-        # nnsight turns a name like "nf4" into a quantizer config, which nothing
-        # of type torch.dtype can carry. `dtype` is what the model *computes* in
-        # -- the same thing for an ordinary dtype, the format's compute dtype for
-        # a quantization -- and is what user execution autocasts to and what the
-        # sandbox runner is told, neither of which cares how the weights are
-        # stored.
         self.dtype_name = dtype or "bfloat16"
-        self.dtype = resolve_dtype(dtype)
         self.kwargs = kwargs
         self.model = None
         self.cached = False
@@ -527,9 +516,8 @@ class BaseModelDeployment:
 
         Records the running thread's id so run() can interrupt it, deserializes the
         block against this actor's persistent objects (timed, since run() reports
-        deserialize_ms), autocasts user-created tensors to the model's dtype,
-        collects the ``nnsight.save()``-marked values, and CPU-relocates them into
-        the blob run() uploads. Autocast stays here because its state is thread-local.
+        deserialize_ms), collects the ``nnsight.save()``-marked values, and
+        CPU-relocates them into the blob run() uploads.
         """
         self.execution_ident = threading.current_thread().ident
 
@@ -547,7 +535,7 @@ class BaseModelDeployment:
             deserialize=BackendRequestModel.deserialize,
         )
         self.commit()
-        saved = execute_traced_block(tracer, self.dtype)
+        saved = execute_traced_block(tracer)
 
         buffer = io.BytesIO()
         torch.save(saved, buffer, pickle_module=cpu_pickle_module())

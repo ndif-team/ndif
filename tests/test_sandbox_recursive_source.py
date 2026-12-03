@@ -222,8 +222,8 @@ def run_sandboxed_measured(model, blob: bytes):
     sandbox = host.spawn(model_key=model.to_model_key())
     link = sandbox.connection()
     try:
-        link.send(Payload(blob, False, "torch.float32", {}))
-        data, _ = SandboxDriver(model, torch.float32).pump(link)
+        link.send(Payload(blob, False, {}))
+        data, _ = SandboxDriver(model).pump(link)
         return torch.load(io.BytesIO(data), weights_only=False)["vals"], len(link.clones)
     finally:
         link.close()

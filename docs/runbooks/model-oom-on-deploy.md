@@ -63,9 +63,7 @@ estimate and the actor's load use the same one
 `ndif status --json-output | jq '.deployments[] | {repo_id, dtype}'`. The
 `dtype` under `ndif status --verbose`'s `.cluster.evaluator` is torch's process
 default (`torch.get_default_dtype()`, set to bfloat16 by the evaluator), not
-`NDIF_DEFAULT_DTYPE`; don't read it as the configured default. The dtype also sets
-the autocast region every request runs in
-(`src/ndif/services/ray/deployments/modeling/nns.py` `request_dtype`).
+`NDIF_DEFAULT_DTYPE`; don't read it as the configured default.
 
 ## How placement decides
 

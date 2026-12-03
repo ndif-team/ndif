@@ -7,7 +7,7 @@ and handed the value. The value is the host's own memory (``wire.py``), so an
 edit the block makes in place is already made here.
 
 Deliberately free of Ray, of the request types, and of the actor: a driver
-needs a model, a dtype, a link and somewhere to put log lines. That is what lets
+needs a model, a link and somewhere to put log lines. That is what lets
 a test be a host with neither a Ray cluster nor a queue. `SandboxModelDeployment`
 owns the runner pool and hands the driver a link.
 
@@ -25,7 +25,6 @@ from nnsight.intervention.batching import Batcher
 from nnsight.intervention.interleaver import EarlyStopException, Event, Mediator
 from nnsight.util import apply
 
-from ..deployments.modeling.nns import request_dtype
 from .autograd import HostGraph
 from .controls import HANDLERS, backward, kept_by, serve_recursive_source
 from .messages import (
@@ -216,7 +215,6 @@ class SandboxDriver:
 
     Args:
         model: the loaded nnsight model this driver runs.
-        dtype: the model's dtype, for the autocast region a request runs in.
         on_log: where a runner's ``Print`` goes. The actor forwards it to the
             client as a LOG; anything without a client drops it.
     """
@@ -224,11 +222,9 @@ class SandboxDriver:
     def __init__(
         self,
         model: Any,
-        dtype: Any,
         on_log: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.model = model
-        self.dtype = dtype
         self._on_log = on_log if on_log is not None else (lambda text: None)
         # Barrier id -> the proxies parked on it this round (see barrier_arrival).
         # Reset per interleave: a barrier is scoped to one trace, and the id is a
@@ -378,14 +374,7 @@ class SandboxDriver:
         interleaver.mediators = proxies
         result = None
         try:
-            # The same autocast region the in-process path runs a request in.
-            # It has to be *here*: the runner brackets its own work, but the
-            # forward happens in this process, so without this the model's own
-            # arithmetic ran outside autocast and an untrusted request came back
-            # with different numbers than the identical trusted one. Measured on
-            # gpt2: identical token ids and embeddings, diverging inside the
-            # first block.
-            with request_dtype(self.dtype), interleaver:
+            with interleaver:
                 # Re-arm recursive-source requests that arrived with the initial
                 # parks: `controls.source` armed them in `_build_proxies`, before
                 # this entry, and `Interleaver.__enter__` clears `sourced`.

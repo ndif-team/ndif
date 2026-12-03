@@ -181,9 +181,7 @@ listed in
 `tests/test_sandbox_conformance.py` turns the comparison into an assertion: it runs
 one script both ways against a live server and compares the results. It refuses to
 run under `-p conftest_untrusted`, which patches the same method and would compare
-untrusted against untrusted. The comparison holds because both paths enter the
-same `request_dtype` autocast region — the runner around the block, the
-`SandboxDriver` around the forward it drives.
+untrusted against untrusted.
 
 **With real auth** instead of a client-set flag: enable Postgres
 ([Enable auth](../runbooks/enable-auth.md)), create a key *without* the `trusted`

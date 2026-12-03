@@ -27,7 +27,7 @@ import traceback
 from nnsight.tracing.globals import block_scope
 
 from ..deployments.modeling.nns import execute_traced_block, prepare_traced_block
-from ..deployments.modeling.util import resolve_dtype, set_process_limits
+from ..deployments.modeling.util import set_process_limits
 from .common import (
     AbortController,
     AbortedError,
@@ -57,10 +57,6 @@ def main() -> int:
     sock.connect(args.socket)
     connection = Channel(sock)
 
-    # Same split as the actor's: the name loads (it may be a quantization, which
-    # is not a torch.dtype), the resolved one autocasts. Every rank has to make
-    # this split identically or they hold their weights differently.
-    dtype = resolve_dtype(args.dtype)
     load_kwargs = ast.literal_eval(args.load_kwargs)
 
     # This rank's device is visible index LOCAL_RANK — which, because the group
@@ -156,7 +152,7 @@ def main() -> int:
             # same gathered tensors, and it is the one that answers the client.
             abort.arm()
             try:
-                execute_traced_block(tracer, dtype)
+                execute_traced_block(tracer)
                 connection.send(("DONE",))
             except AbortedError:
                 # Every rank raised this on the same iteration; the group is

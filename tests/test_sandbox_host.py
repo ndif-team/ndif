@@ -39,7 +39,6 @@ def deployment_for(model):
 
     deployment = object.__new__(SandboxModelDeployment)
     deployment.model = model
-    deployment.dtype = torch.float32
     deployment.model_key = model.to_model_key()
     deployment.open_pool(pool_size=1)
     return deployment

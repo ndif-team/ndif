@@ -82,8 +82,7 @@ def _run(model):
     """One trace, returning everything worth comparing.
 
     ``made`` is the load-bearing one: a tensor the *block* computes rather than
-    one the model returns. That is what the autocast region governs, and the only
-    value whose dtype ever differed.
+    one the model returns, and the only value whose dtype ever differed.
     """
     with model.trace(PROMPT, remote=True):
         hidden = model.transformer.h[5].output[0].save()
@@ -120,20 +119,16 @@ class TestTheTwoPathsAgree:
         expected, actual = trusted[name], untrusted[name]
 
         assert actual.dtype == expected.dtype, (
-            f"{name} is {expected.dtype} trusted and {actual.dtype} untrusted — "
-            "the two paths are not applying the same autocast"
+            f"{name} is {expected.dtype} trusted and {actual.dtype} untrusted"
         )
         assert torch.equal(actual, expected), (
             f"{name} differs between the paths by at most "
             f"{(actual.float() - expected.float()).abs().max().item():.3e}"
         )
 
-    def test_a_block_made_tensor_is_cast_like_the_model(self, runs):
-        # Stated separately from the equality above because it is the specific
-        # thing that broke: `hidden.float() @ ...` is float32 arithmetic that
-        # autocast brings back to the model's dtype. Untrusted, with no region,
-        # it stayed float32 and nothing complained.
+    def test_a_block_made_tensor_keeps_the_blocks_dtype(self, runs):
+        # `hidden.float() @ ...` is float32 arithmetic, as it is in a local trace.
         trusted, _, untrusted = runs
 
-        assert trusted["made"].dtype == trusted["hidden"].dtype
-        assert untrusted["made"].dtype == untrusted["hidden"].dtype
+        assert trusted["made"].dtype == torch.float32
+        assert untrusted["made"].dtype == torch.float32
