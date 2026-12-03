@@ -18,6 +18,7 @@ import pytest
 # instead, as test_placement.py does for the server's own dependencies.
 pytest.importorskip("nnsight", reason="the wire models subclass nnsight's")
 
+from ndif.common.errors import RequestError
 from ndif.common.schema.request import BackendRequestModel
 from ndif.common.schema.response import Status
 from ndif.services.ray.deployments.modeling.util import (
@@ -27,6 +28,7 @@ from ndif.services.ray.deployments.modeling.util import (
     kill_thread,
     request_meta,
     run_on_own_thread,
+    serialize_saved,
 )
 from ndif.services.ray.sandbox.wire import recvn
 
@@ -404,3 +406,16 @@ class TestRunOnOwnThread:
 
         # Bounded, so a regression fails here rather than hanging the suite.
         asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+class TestSerializeSaved:
+    def test_a_value_that_cannot_be_pickled_is_named(self):
+        import torch
+
+        saved = {"h": torch.ones(2), "g": (i for i in range(3))}
+        with pytest.raises(RequestError) as caught:
+            serialize_saved(saved)
+        assert str(caught.value) == (
+            "The saved variable 'g' (generator) could not be sent back: cannot "
+            "pickle 'generator' object. Save a value that can be pickled instead."
+        )

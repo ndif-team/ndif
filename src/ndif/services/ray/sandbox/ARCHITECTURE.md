@@ -461,8 +461,8 @@ The non-sandbox path collects the block's `nnsight.save()`-marked locals and
 
 - The **runner** collects the marked locals (same `_saves()` / frame-locals filter
   as `BaseModelDeployment.execute`) and `torch.save`s them with the shared
-  CPU-relocating `cpu_pickle_module` (imported from `deployments/modeling/util.py`),
-  then ships the **bytes** in `End`.
+  CPU-relocating `cpu_pickle_module` (through `serialize_saved` in
+  `deployments/modeling/util.py`), then ships the **bytes** in `End`.
 - The **host** uploads those bytes directly via `upload_bytes` — no unpickle/repickle
   round-trip.
 
@@ -485,7 +485,7 @@ The runner runs as `python -m ndif.services.ray.sandbox.runner <socket> <parent 
 (with the repo root on `PYTHONPATH`), i.e. as a normal `ndif` submodule, so it can reuse ndif
 helpers rather than duplicate them: `execute.run` deserializes via nnsight's own
 `RequestModel.deserialize(..., unpickler=...)` (an unpickler hook
-added to nnsight), and imports `cpu_pickle_module` from `deployments/modeling/util`.
+added to nnsight), and imports `serialize_saved` from `deployments/modeling/util`.
 The `__init__` chain down to the runner is empty, so this stays light.
 
 The whole-class Envoy patch (rather than a single-method monkeypatch) is needed

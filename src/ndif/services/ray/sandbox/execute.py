@@ -6,18 +6,15 @@ holding what the block saved, or a ``Failed`` holding its traceback.
 """
 
 import functools
-import io
 import sys
 import time
-
-import torch
 
 from nnsight.tracing.globals import block_scope
 
 from ....common.errors import RequestError
 from ....common.schema.request import BackendRequestModel
 from ..deployments.modeling.nns import execute_traced_block
-from ..deployments.modeling.util import cpu_pickle_module, resolve_dtype
+from ..deployments.modeling.util import resolve_dtype, serialize_saved
 from .messages import End, Failed
 from .meta import PERSISTENT_OBJECTS, IPCCloudUnpickler, set_env
 
@@ -85,8 +82,9 @@ def _run(link, blob: bytes, compress: bool, dtype: str, env: "dict | None" = Non
             # same block returns different numbers depending on whether the
             # request was trusted.
             saved = execute_traced_block(tracer, resolve_dtype(dtype))
-            buffer = io.BytesIO()
-            torch.save(saved, buffer, pickle_module=cpu_pickle_module())
+            result = serialize_saved(saved)
+        except RequestError as error:
+            terminal = Failed(str(error), type(error).__name__)
         except Exception as error:
             # Format the traceback here, where it's live: an exception loses its
             # __traceback__ when cloudpickled across the socket. A worker error already
@@ -106,7 +104,7 @@ def _run(link, blob: bytes, compress: bool, dtype: str, env: "dict | None" = Non
             # untrusted, for the identical block (#280).
             terminal = Failed(message, type(error).__name__)
         else:
-            terminal = End(buffer.getvalue(), deserialize_ms)
+            terminal = End(result, deserialize_ms)
     # Drain a trailing partial print line (stdout is the runner's line-buffering
     # Writer here) so it lands before the terminal event on the socket.
     sys.stdout.flush()

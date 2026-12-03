@@ -10,7 +10,6 @@ against the model in-process.
 import asyncio
 import contextlib
 import gc
-import io
 import logging
 import threading
 import time
@@ -43,7 +42,6 @@ from .nns import execute_traced_block, prepare_traced_block
 from .util import (
     LogStream,
     build_max_memory,
-    cpu_pickle_module,
     gpu_baselines,
     gpu_peaks,
     kill_thread,
@@ -52,6 +50,7 @@ from .util import (
     reset_process_limits,
     resolve_dtype,
     run_on_own_thread,
+    serialize_saved,
     set_default_gpu,
     set_process_limits,
     verify_device_placement,
@@ -542,9 +541,7 @@ class BaseModelDeployment:
         self.commit()
         saved = execute_traced_block(tracer, self.dtype)
 
-        buffer = io.BytesIO()
-        torch.save(saved, buffer, pickle_module=cpu_pickle_module())
-        return buffer.getvalue(), deserialize_ms
+        return serialize_saved(saved), deserialize_ms
 
     def commit(self) -> None:
         """The block is built and is about to run. Nothing to do here.
@@ -761,7 +758,14 @@ class BaseModelDeployment:
         response, or when there is no socket to hand it to.
         """
         key = f"{request.id}.pt"
-        ObjectStoreProvider.put(key, data)
+        try:
+            ObjectStoreProvider.put(key, data)
+        except Exception as error:
+            # The store's own error names its endpoint, which is internal.
+            raise RequestError(
+                "Your job finished, but the server could not store its result. "
+                "Try again."
+            ) from error
 
         return ObjectStoreProvider.presigned_get(key)
 

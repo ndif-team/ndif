@@ -174,6 +174,23 @@ class TestBlockErrorsStayFaithful:
         assert "BrokenPipe" not in str(error)
 
 
+class TestUnpicklableSave:
+    """A saved value the runner cannot pickle comes back as the sentence the
+    trusted path sends, naming the variable, not as a traceback."""
+
+    def test_names_the_saved_variable(self, model):
+        def build(backend):
+            with model.trace(PROMPT2, backend=backend):
+                g = nnsight.save(i for i in range(3))
+
+        error = sandboxed_error(model, build)
+        assert isinstance(error, RunnerError), repr(error)
+        assert str(error) == (
+            "The saved variable 'g' (generator) could not be sent back: cannot "
+            "pickle 'generator' object. Save a value that can be pickled instead."
+        )
+
+
 class TestReportWiring:
     """`report` records the shipped cause type as error_type — the line the
     issue's telemetry table shows diverging between the two paths.

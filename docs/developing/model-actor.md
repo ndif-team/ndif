@@ -236,9 +236,7 @@ tracer, deserialize_ms = prepare_traced_block(
     deserialize=BackendRequestModel.deserialize)
 self.commit()
 saved = execute_traced_block(tracer, self.dtype)
-buffer = io.BytesIO()
-torch.save(saved, buffer, pickle_module=cpu_pickle_module())
-return buffer.getvalue(), deserialize_ms
+return serialize_saved(saved), deserialize_ms
 ```
 
 The two halves live in `src/ndif/services/ray/deployments/modeling/nns.py`, split so the tensor-parallel actor can reuse them — its
@@ -259,8 +257,10 @@ shards prove they can *build* a block before rank 0 commits to a forward pass.
   `nnsight.save()` records into this thread's save set. Saves are matched **by
   identity** against frame locals — an unbound `.save()` has no name and never
   appears in the result.
-- `cpu_pickle_module()` (`src/ndif/services/ray/deployments/modeling/util.py`) is a `pickle` stand-in whose `Pickler` relocates
-  CUDA tensors to CPU first, yielding materially smaller blobs.
+- `serialize_saved` (`src/ndif/services/ray/deployments/modeling/util.py`) `torch.save`s
+  them with `cpu_pickle_module()`, a `pickle` stand-in whose `Pickler` relocates
+  CUDA tensors to CPU first, yielding materially smaller blobs. A value that cannot
+  be pickled fails the request with a `RequestError` naming the saved variable.
 
 ### Statuses, logs, and errors
 
@@ -285,7 +285,7 @@ output as `Print` messages instead.
 
 An exception out of the raced block is formatted by
 `BaseModelDeployment.format_error` and becomes the ERROR description verbatim: a
-`RequestError` (unreadable payload, architecture mismatch, an untrusted request to a model that is not on a GPU) reports its own sentence;
+`RequestError` (unreadable payload, architecture mismatch, an untrusted request to a model that is not on a GPU, a saved value that cannot be pickled, a result the object store did not take) reports its own sentence;
 anything else goes through nnsight's `clean_traceback`, which drops nnsight
 internals, then `filter_traceback`, which drops this actor's wrapper frames, leaving
 the user's code with the line text the linecache registration supplied. It also

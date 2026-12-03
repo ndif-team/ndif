@@ -11,6 +11,8 @@ import re
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Dict, Tuple
 
+from .....common.errors import RequestError
+
 if TYPE_CHECKING:
     from .....common.schema.request import BackendRequestModel
 
@@ -698,3 +700,30 @@ def cpu_pickle_module():
 
     _CPU_PICKLE_MODULE = module
     return _CPU_PICKLE_MODULE
+
+
+def serialize_saved(saved: Dict[str, Any]) -> bytes:
+    """``torch.save`` a block's saved values with :func:`cpu_pickle_module`.
+
+    Pickle's error for a value it cannot serialize does not say which saved
+    variable held it, so after that failure each value is saved alone to find it.
+    """
+    import io
+
+    import torch
+
+    buffer = io.BytesIO()
+    try:
+        torch.save(saved, buffer, pickle_module=cpu_pickle_module())
+    except TypeError:
+        for name, value in saved.items():
+            try:
+                torch.save(value, io.BytesIO(), pickle_module=cpu_pickle_module())
+            except TypeError as error:
+                raise RequestError(
+                    f"The saved variable '{name}' ({type(value).__name__}) could "
+                    f"not be sent back: {error}. Save a value that can be pickled "
+                    "instead."
+                ) from error
+        raise
+    return buffer.getvalue()

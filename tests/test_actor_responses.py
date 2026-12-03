@@ -7,6 +7,7 @@ cluster, no model.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import time
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from ndif.services.ray.deployments.modeling.base import BaseModelDeployment
 
 
 class Request:
-    id, api_key, email, env, session_id = "r", None, None, {}, None
+    id, api_key, email, env, session_id, compress = "r", None, None, {}, None, False
 
     def __init__(self):
         self.responses = []
@@ -70,3 +71,30 @@ def test_a_cancelled_request_gets_its_error_from_the_caller_only():
     asyncio.run(scenario())
 
     assert request.responses == [(Status.RUNNING, "Your job has started running.")]
+
+
+def test_a_result_the_store_cannot_take_is_a_sentence_and_the_log_keeps_why(
+    monkeypatch, caplog
+):
+    from ndif.common.providers.objectstore import ObjectStoreProvider
+
+    failure = ConnectionError("Could not connect to http://10.0.0.1:9000/ndif-results")
+
+    def put(key, data):
+        raise failure
+
+    monkeypatch.setattr(ObjectStoreProvider, "put", put)
+    actor, request = actor_with(lambda request: (b"result", 1.0)), Request()
+
+    async def scenario():
+        actor.kill_switch = asyncio.Event()
+        await actor.run(request)
+
+    with caplog.at_level(logging.ERROR, logger="ndif.modeling"):
+        asyncio.run(scenario())
+
+    assert request.responses[-1] == (
+        Status.ERROR,
+        "Your job finished, but the server could not store its result. Try again.",
+    )
+    assert caplog.records[-1].exc_info[1].__cause__ is failure

@@ -17,14 +17,14 @@ place per failure that decides both what it *is* and how it *reads*.
 
 
 class RequestError(Exception):
-    """A request that cannot be run, reported to the caller as a sentence.
+    """A request that cannot be run or returned, reported to the caller as a sentence.
 
     Never fatal: the request is unusable but the actor is healthy. And never a
     traceback — every frame at these failure points is server-side, so a
     traceback would leak module layout while telling the caller nothing. That is
     also what keeps the triage rule in
     ``docs/runbooks/trace-a-users-failed-job.md`` honest: a traceback means the
-    caller's code failed, a sentence means we rejected the request.
+    caller's code failed, a sentence means the request failed outside it.
     """
 
 
