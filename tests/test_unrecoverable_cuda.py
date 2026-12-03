@@ -25,7 +25,7 @@ from ndif.services.ray.deployments.modeling import base
 
 
 class Request:
-    id, api_key, email, session_id, env, compress = "r", None, None, None, {}, False
+    id, identity, session_id, env, compress = "r", {}, None, {}, False
 
     def respond(self, status, description="", **kwargs):
         pass
