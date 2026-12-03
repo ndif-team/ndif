@@ -243,7 +243,7 @@ def verify_device_placement(model: Any, gpu_ids: Any) -> None:
     """
     expected = {int(gpu_id) for gpu_id in gpu_ids}
 
-    module = getattr(model, "_module", model)
+    module = model._module
 
     seen: set[int] = set()
     for name, tensor in [
@@ -314,14 +314,13 @@ def gpu_peaks(baselines: Dict[int, int]) -> Dict[int, Tuple[int, int]]:
 def is_oom(exception: BaseException) -> bool:
     """Whether this failure was the CUDA allocator refusing an allocation.
 
-    ``torch.cuda.OutOfMemoryError`` by type where the build has it; the message
+    ``torch.cuda.OutOfMemoryError`` by type; the message
     is the fallback, since a block can wrap or re-raise its own way out of a
     nested call and still be the same failure.
     """
     import torch
 
-    oom_type = getattr(torch.cuda, "OutOfMemoryError", None)
-    if oom_type is not None and isinstance(exception, oom_type):
+    if isinstance(exception, torch.cuda.OutOfMemoryError):
         return True
     return "CUDA out of memory" in str(exception)
 
