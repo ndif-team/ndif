@@ -1164,11 +1164,6 @@ class TestTheActorDrivesARunner:
 
         return inspect.getsource(SandboxModelDeployment.run_in_runner)
 
-    def test_a_request_in_flight_is_cancellable(self):
-        # `kill` is gated on execution_ident; without it a cancel or preempt is
-        # silently dropped and the block runs to completion.
-        assert "self.execution_ident = threading.current_thread().ident" in self._body()
-
     def test_the_link_is_closed_however_it_ends(self):
         # Closing it is also what lets go of the tensors the runner was holding.
         body = self._body()

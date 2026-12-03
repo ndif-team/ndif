@@ -17,7 +17,6 @@ needs the model on a GPU. A model on the CPU refuses it (`UntrustedOnCPUError`).
 import contextlib
 import logging
 import os
-import threading
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import ray
@@ -93,10 +92,6 @@ class SandboxModelDeployment(BaseModelDeployment):
         """Hand a runner the block and drive the model until it finishes."""
         if not any(device.type == "cuda" for device in self.model.devices):
             raise UntrustedOnCPUError()
-        # `kill` is gated on this: it is how the actor knows a request is in
-        # flight at all. Without it a cancel or a preempt is silently dropped and
-        # the block runs to completion.
-        self.execution_ident = threading.current_thread().ident
         sandbox = self.pool.acquire()
         self.execution_sandbox = sandbox
         link = sandbox.connection()

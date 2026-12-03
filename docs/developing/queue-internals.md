@@ -115,7 +115,7 @@ what only the dispatcher holds: its Processors.
 An exception in one reaches its caller as a `RayTaskError`. A kill of an
 executing request goes through `Replica.kill`: the request is errored, and the
 actor's `cancel()` is called every 100 ms until the dispatch returns, for a few
-seconds at most. The actor ignores a cancel that reaches it before the block
+seconds at most. The actor ignores a cancel that reaches it before its `run`
 has begun. The replica's worker task is never cancelled, so a kill cannot cost
 the pool a replica.
 

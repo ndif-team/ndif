@@ -129,7 +129,7 @@ log shows `model execution cancelled`, and the replica keeps serving.
 - **Non-blocking job:** `responses/{id}.json` is overwritten by the second, so
   polling shows the actor's sentence.
 
-The actor ignores a cancel that reaches it before the block has begun, so the
+The actor ignores a cancel that reaches it before its `run` has begun, so the
 dispatcher repeats it for a few seconds, until the actor has stopped the
 request. If the actor never does (it is wedged), there is no second response
 until the block ends, and its final response (`COMPLETED`, or an `ERROR`) then

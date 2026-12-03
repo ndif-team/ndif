@@ -12,7 +12,6 @@ import contextlib
 import gc
 import io
 import logging
-import threading
 import time
 import traceback
 from typing import TYPE_CHECKING, Any, Dict, Optional
@@ -380,6 +379,7 @@ class BaseModelDeployment:
             job, thread = run_on_own_thread(
                 lambda: self.execute(request), name=f"execute-{request.id}"
             )
+            self.execution_ident = thread.ident
             kill = asyncio.create_task(self.kill_switch.wait())
             with self.execution_scope(request):
                 done, pending = await asyncio.wait(
@@ -537,14 +537,12 @@ class BaseModelDeployment:
     def execute(self, request: "BackendRequestModel") -> "tuple[bytes, float]":
         """Worker-thread body: deserialize, run the block, torch.save the result.
 
-        Records the running thread's id so run() can interrupt it, deserializes the
-        block against this actor's persistent objects (timed, since run() reports
-        deserialize_ms), autocasts user-created tensors to the model's dtype,
-        collects the ``nnsight.save()``-marked values, and CPU-relocates them into
-        the blob run() uploads. Autocast stays here because its state is thread-local.
+        Deserializes the block against this actor's persistent objects (timed, since
+        run() reports deserialize_ms), autocasts user-created tensors to the model's
+        dtype, collects the ``nnsight.save()``-marked values, and CPU-relocates them
+        into the blob run() uploads. Autocast stays here because its state is
+        thread-local.
         """
-        self.execution_ident = threading.current_thread().ident
-
         # BackendRequestModel's override, not nnsight's RequestModel: it
         # classifies every way this can fail into a caller-facing RequestError,
         # so there is nothing to catch here. Imported locally to keep the
@@ -711,8 +709,10 @@ class BaseModelDeployment:
         under it). Leave it unset for a genuine cancellation — the caller wants
         this request *stopped* — and the user is told it was cancelled.
         """
-        if self.execution_ident is not None:
-            self.kill_reason = reason
+        if self.busy.locked():
+            # A genuine cancellation is never turned back into a preempt.
+            if reason is None or not self.kill_switch.is_set():
+                self.kill_reason = reason
             self.kill_switch.set()
 
     def restart(self) -> None:

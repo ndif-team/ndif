@@ -232,7 +232,6 @@ model's interleaver under the next request, and restarts the replica if it has n
 elsewhere:
 
 ```python
-self.execution_ident = threading.current_thread().ident
 tracer, deserialize_ms = prepare_traced_block(
     self.model, request.payload, request.compress,
     deserialize=BackendRequestModel.deserialize)
