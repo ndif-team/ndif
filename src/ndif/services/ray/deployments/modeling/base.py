@@ -451,14 +451,16 @@ class BaseModelDeployment:
             # Hand the result straight back on the COMPLETED response when it is
             # small enough (and there is a socket to hand it to). A non-blocking
             # request has no live channel, so it always goes to the object store.
-            blob = self.prepare_result(request, data)
+            blob = await asyncio.to_thread(self.prepare_result, request, data)
+            # Drop the uncompressed result before the upload; the future holds it too.
+            data = job = done = None
             if (
                 request.session_id
                 and len(blob) <= ObjectStoreProvider.max_socket_result_bytes
             ):
                 inline = blob
             else:
-                url = self.upload_bytes(request, blob)
+                url = await asyncio.to_thread(self.upload_bytes, request, blob)
             upload_ms = elapsed_ms(upload_started)
         except CachedActorError:
             # Eviction, not a failure of the request. Propagate so the queue
