@@ -222,8 +222,8 @@ Nothing here can take down a request.
 | A point with no non-`None` fields | skipped (InfluxDB rejects fieldless points) |
 
 `InfluxProvider.connect` also silences the `influxdb_client` library's own logger,
-which would otherwise log every failed flush at ERROR — and in a model actor, stderr
-during a request reaches the user as `LOG` lines. `InfluxProvider.write` never
+which would otherwise print every failed flush at ERROR to whatever `sys.stderr`
+is at the time. `InfluxProvider.write` never
 awaits network I/O: the point joins the client's in-memory batch and a background
 thread flushes it, so it is safe from an event loop and from the execution thread
 alike. Each point gets an explicit `time.time_ns()` timestamp; without one, points in

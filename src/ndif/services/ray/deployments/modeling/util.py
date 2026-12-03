@@ -8,8 +8,9 @@ import asyncio
 import logging
 import os
 import re
+import sys
 import threading
-from typing import TYPE_CHECKING, Any, Callable, Dict, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 
 if TYPE_CHECKING:
     from .....common.schema.request import BackendRequestModel
@@ -18,21 +19,28 @@ logger = logging.getLogger("ndif.modeling")
 
 
 class LogStream:
-    """A stdout stand-in that streams the user's prints back as LOG responses.
+    """A stdout stand-in that streams the request thread's prints back as LOG
+    responses.
 
     Buffers partial writes and emits one LOG response per complete line so the
     client's status display renders them as they happen. ``flush`` drains any
-    trailing text without a newline.
+    trailing text without a newline. Writes from any thread but the one
+    ``ident()`` names go to the actor's own stdout.
     """
 
-    def __init__(self, request: "BackendRequestModel") -> None:
+    def __init__(
+        self, request: "BackendRequestModel", ident: Callable[[], Optional[int]]
+    ) -> None:
         from nnsight.schema.response import Status
 
         self._request = request
         self._status = Status.LOG
+        self._ident = ident
         self._buffer = ""
 
     def write(self, text: str) -> int:
+        if threading.get_ident() != self._ident():
+            return sys.__stdout__.write(text)
         self._buffer += text
         while "\n" in self._buffer:
             line, self._buffer = self._buffer.split("\n", 1)

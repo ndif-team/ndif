@@ -118,11 +118,13 @@ class InfluxProvider(Provider):
             return
 
         # The client library logs every failed batch flush at ERROR through its
-        # own logger before it calls error_callback. In the model actor stderr
-        # is forwarded to the requesting client as LOG events, so a down
-        # metrics server would show up mid-trace on a user's screen. Metrics
-        # are best-effort; keep the library quiet and log via _on_write_error.
-        logging.getLogger("influxdb_client").setLevel(logging.CRITICAL)
+        # own logger before it calls error_callback. Metrics are best-effort;
+        # keep the library quiet and log via _on_write_error. A handler, not a
+        # level: the client sets WARNING on its child loggers itself, and a
+        # record no handler takes is printed to whatever sys.stderr is then.
+        library_logger = logging.getLogger("influxdb_client")
+        library_logger.addHandler(logging.NullHandler())
+        library_logger.propagate = False
 
         try:
             client = InfluxDBClient(

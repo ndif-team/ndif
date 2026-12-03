@@ -580,8 +580,8 @@ class BaseModelDeployment:
         Two streams, not one: each buffers a partial line until its newline, so
         sharing an instance would interleave half-written output from both.
         """
-        out_stream = LogStream(request)
-        err_stream = LogStream(request)
+        out_stream = LogStream(request, lambda: self.execution_ident)
+        err_stream = LogStream(request, lambda: self.execution_ident)
         try:
             with contextlib.redirect_stdout(out_stream):
                 with contextlib.redirect_stderr(err_stream):
