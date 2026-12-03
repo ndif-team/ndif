@@ -85,8 +85,8 @@ def get_downloaded_models() -> list[str]:
     ]
 
 
-def kill_thread(ident: "int | None", exc_type: type = SystemExit) -> None:
-    """Inject ``exc_type`` into the thread ``ident`` (best-effort interruption).
+def kill_thread(ident: "int | None") -> None:
+    """Inject ``SystemExit`` into the thread ``ident`` (best-effort interruption).
 
     Uses CPython's async-exception API, which only fires at a bytecode boundary
     in the target thread — it cannot interrupt a native call (a CUDA kernel, a
@@ -99,7 +99,7 @@ def kill_thread(ident: "int | None", exc_type: type = SystemExit) -> None:
         return
 
     res = ctypes.pythonapi.PyThreadState_SetAsyncExc(
-        ctypes.c_long(ident), ctypes.py_object(exc_type)
+        ctypes.c_long(ident), ctypes.py_object(SystemExit)
     )
     if res > 1:
         # Somehow targeted more than one thread; undo to avoid collateral damage.
