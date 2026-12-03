@@ -40,6 +40,7 @@ from ..logging_setup import (
     source_context,
     structured_fields,
 )
+from ..telemetry import stamp
 from .base import Provider
 
 logger = logging.getLogger("ndif")
@@ -114,6 +115,7 @@ def _build_handler(url: str, tags: Dict[str, str], queue_max: int, level: str):
     )
     handler.setLevel(level)
     handler.setFormatter(_JsonLineFormatter())
+    handler.addFilter(stamp)
     handler.addFilter(_LabelFilter())
 
     # Fail-open: when Loki is unreachable the inner LokiHandler's emit() calls
