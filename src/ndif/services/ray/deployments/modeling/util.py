@@ -12,6 +12,8 @@ import re
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Dict, Tuple
 
+import torch
+
 if TYPE_CHECKING:
     from .....common.schema.request import BackendRequestModel
 
@@ -153,8 +155,6 @@ def set_default_gpu(gpu_mem_bytes_by_id: Dict[int, int]) -> None:
     if not gpu_mem_bytes_by_id:
         return
 
-    import torch
-
     torch.cuda.set_device(next(iter(gpu_mem_bytes_by_id)))
 
 
@@ -204,8 +204,6 @@ def set_process_limits(gpu_mem_bytes_by_id: Dict[int, int]) -> None:
     fraction is clamped to ``[0, 1]`` since a budget may exceed the card's
     physical memory.
     """
-    import torch
-
     for gpu_id, mem_bytes in gpu_mem_bytes_by_id.items():
         total = torch.cuda.get_device_properties(gpu_id).total_memory
         fraction = min(1.0, max(0.0, mem_bytes / total))
@@ -222,8 +220,6 @@ def build_max_memory(gpu_mem_bytes_by_id: Dict[int, int]) -> Dict[int, int]:
     Each value is capped at the device's physical memory so accelerate never
     plans a placement that can't physically fit on the card.
     """
-    import torch
-
     max_memory: Dict[int, int] = {}
     for gpu_id, mem_bytes in gpu_mem_bytes_by_id.items():
         total = torch.cuda.get_device_properties(gpu_id).total_memory
@@ -282,8 +278,6 @@ def gpu_baselines(gpu_mem_bytes_by_id: Dict[int, int]) -> Dict[int, int]:
     Called just before a request executes; pair with ``gpu_peaks``. Best-effort —
     a device that errors is simply left out of the result.
     """
-    import torch
-
     baselines: Dict[int, int] = {}
     for gpu_id in gpu_mem_bytes_by_id:
         try:
@@ -300,8 +294,6 @@ def gpu_peaks(baselines: Dict[int, int]) -> Dict[int, Tuple[int, int]]:
     Returns ``{gpu_id: (baseline_bytes, peak_bytes)}`` — the difference is the
     extra memory the just-finished request drove on top of the resident weights.
     """
-    import torch
-
     per_device: Dict[int, Tuple[int, int]] = {}
     for gpu_id, baseline in baselines.items():
         try:
@@ -318,8 +310,6 @@ def is_oom(exception: BaseException) -> bool:
     is the fallback, since a block can wrap or re-raise its own way out of a
     nested call and still be the same failure.
     """
-    import torch
-
     if isinstance(exception, torch.cuda.OutOfMemoryError):
         return True
     return "CUDA out of memory" in str(exception)
@@ -385,8 +375,6 @@ def alloc_shortfall(
     rounds. ``None`` when this wasn't a refusal, when the card can't be
     identified, or when there is nothing to compare against.
     """
-    import torch
-
     refusal = _refused_allocation(str(exception))
     if refusal is None:
         return None
@@ -496,8 +484,6 @@ def resolve_dtype(dtype: "str | Any | None") -> Any:
     the weights are *held* as never becomes a ``torch.dtype``; it stays the name,
     which is what the loader is handed (see ``BaseModelDeployment.dtype_name``).
     """
-    import torch
-
     from nnsight.modeling.quantization import quantization
 
     if dtype is None:
@@ -567,7 +553,7 @@ def cpu_pickle_module():
     nnsight, and the request path assumes the same cross-version compatibility
     of its reconstructors in the other direction).
 
-    Built lazily and memoized so importing this module doesn't require torch.
+    Built lazily and memoized.
     The pickler keys off process-global state only (cloudpickle's tracker), so
     the one module object is safe to share across requests and call sites.
     """
@@ -580,7 +566,6 @@ def cpu_pickle_module():
     import types
 
     import cloudpickle
-    import torch
 
     try:
         # Classes reconstructed *by value* register here as they are unpickled
