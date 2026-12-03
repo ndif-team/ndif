@@ -234,7 +234,7 @@ the object store and polled via `GET /response/{id}` instead — see
 | 4 | Dispatcher went down after the request was accepted | request sits in Redis, and no `QUEUED` arrives until the next dispatcher pops it | [Queue internals](../developing/queue-internals.md) |
 | 5 | Model never deploys | stuck on `PROVISIONING`/`DEPLOYING`, then `ERROR` | [Debug a stuck request](../runbooks/debug-a-stuck-request.md) |
 | 6 | Won't fit on any node | `ERROR` "Could not deploy this model." with a node's stated reason, else `CANT_ACCOMMODATE` | [Model OOM on deploy](../runbooks/model-oom-on-deploy.md) |
-| 7 | Replica evicted mid-flight | re-queued at the front, with a `QUEUED` saying it will run again from the start (no error) | [Deployments and Eviction](deployments-and-eviction.md) |
+| 7 | Replica evicted mid-flight | re-queued at the front, with a `QUEUED` saying it will run from the start (no error) | [Deployments and Eviction](deployments-and-eviction.md) |
 | 8 | Block raises | `ERROR` with a traceback ending at the user's line; only nnsight's frames are stripped, so asyncio/Ray/NDIF wrapper and torch/transformers frames precede it | [Error messages](../reference/error-messages.md) |
 | 8 | Block exceeds the timeout | `ERROR` "exceeded the execution timeout of Ns" | [Auth and Limits](auth-and-limits.md) |
 | 8 | Missing module in the block | `ModuleNotFoundError` at deserialize | [Error messages](../reference/error-messages.md) |

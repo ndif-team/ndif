@@ -161,7 +161,7 @@ class BaseModelDeployment:
         self.kill_switch = asyncio.Event()
         # Why the kill switch was set. run() needs this to decide whether the
         # request is retryable (PREEMPTED -> the replica is being parked, so
-        # re-queue it) or genuinely cancelled (-> stop).
+        # re-queue it) or genuinely cancelled (-> tell the user and stop).
         # Deliberately NOT inferred from "the switch fired": a caller that
         # cancels for some other reason must not have its request silently
         # re-queued, which — since re-queues go to the *front* — would re-run it
@@ -403,8 +403,16 @@ class BaseModelDeployment:
                 # Any other cancellation is deliberate: somebody wants this
                 # request stopped. Terminal, and never re-queued — a re-queue
                 # goes to the front of the line, so retrying a request that was
-                # cancelled on purpose would re-run it indefinitely. The caller
-                # of cancel() tells the user.
+                # cancelled on purpose would re-run it indefinitely.
+                request.respond(
+                    Status.ERROR,
+                    "Request cancelled by operator.",
+                    meta=request_meta(
+                        gpu_peaks(baselines),
+                        self.gpu_mem_bytes_by_id,
+                        elapsed_ms(exec_started),
+                    ),
+                )
                 self.report(request, "cancelled", elapsed_ms(exec_started))
                 return
             else:
@@ -687,7 +695,7 @@ class BaseModelDeployment:
         :data:`KILL_REASON_PREEMPTED` when the request is still perfectly
         runnable and should be re-queued (the replica is being parked out from
         under it). Leave it unset for a genuine cancellation — the caller wants
-        this request *stopped* — and tell the user yourself.
+        this request *stopped* — and the user is told it was cancelled.
         """
         if self.execution_ident is not None:
             self.kill_reason = reason

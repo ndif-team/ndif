@@ -37,6 +37,7 @@ def actor_with(execute) -> BaseModelDeployment:
     actor.model_key, actor.replica_id, actor.execution_timeout = "m", None, None
     actor.gpu_mem_bytes_by_id, actor.cached = {}, False
     actor.kill_reason = actor.execution_ident = None
+    actor.kill_switch = asyncio.Event()
     actor.model = SimpleNamespace(
         _remoteable_set_env=lambda env: None,
         interleaver=SimpleNamespace(cancel=lambda: None),
@@ -45,9 +46,7 @@ def actor_with(execute) -> BaseModelDeployment:
     return actor
 
 
-def test_a_cancelled_request_gets_its_error_from_the_caller_only():
-    # Replica.kill sends the ERROR before it cancels; a second one from the
-    # actor would replace it in a non-blocking job's stored response.
+def test_a_cancelled_request_is_told_an_operator_cancelled_it():
     threads = []
 
     def execute(request):
@@ -59,7 +58,6 @@ def test_a_cancelled_request_gets_its_error_from_the_caller_only():
     actor, request = actor_with(execute), Request()
 
     async def scenario():
-        actor.kill_switch = asyncio.Event()
         run = asyncio.create_task(actor.run(request))
         while actor.execution_ident is None:
             await asyncio.sleep(0.01)
@@ -70,7 +68,10 @@ def test_a_cancelled_request_gets_its_error_from_the_caller_only():
 
     asyncio.run(scenario())
 
-    assert request.responses == [(Status.RUNNING, "Your job has started running.")]
+    assert request.responses == [
+        (Status.RUNNING, "Your job has started running."),
+        (Status.ERROR, "Request cancelled by operator."),
+    ]
 
 
 def test_a_result_the_store_cannot_take_is_a_sentence_and_the_log_keeps_why(
@@ -86,12 +87,8 @@ def test_a_result_the_store_cannot_take_is_a_sentence_and_the_log_keeps_why(
     monkeypatch.setattr(ObjectStoreProvider, "put", put)
     actor, request = actor_with(lambda request: (b"result", 1.0)), Request()
 
-    async def scenario():
-        actor.kill_switch = asyncio.Event()
-        await actor.run(request)
-
     with caplog.at_level(logging.ERROR, logger="ndif.modeling"):
-        asyncio.run(scenario())
+        asyncio.run(actor.run(request))
 
     assert request.responses[-1] == (
         Status.ERROR,

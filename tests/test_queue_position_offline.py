@@ -1,5 +1,4 @@
-"""Queued requests are told their new position each time a replica takes one,
-and a request an evicted replica hands back is told it will run again.
+"""Queued requests are told their new position each time a replica takes one.
 
 Pure unit tests over fakes: no Redis, no Ray cluster.
 """
@@ -75,7 +74,7 @@ def test_the_requests_still_queued_are_told_their_new_position(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_a_request_an_evicted_replica_hands_back_is_told_it_will_run_again(monkeypatch):
+def test_a_request_an_evicted_replica_hands_back_is_told_it_was_re_queued(monkeypatch):
     from ndif.common.providers.ray import CachedActorError
 
     async def parked(request):
@@ -90,8 +89,7 @@ def test_a_request_an_evicted_replica_hands_back_is_told_it_will_run_again(monke
 
         assert request.responses[-1] == (
             Status.QUEUED,
-            "Your job was interrupted and re-queued at position 1. "
-            "It will run again from the start.",
+            "Your job was re-queued at position 1 and will run from the start.",
         )
 
     asyncio.run(scenario())
