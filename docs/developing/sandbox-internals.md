@@ -137,8 +137,8 @@ runner can reach whatever else is in an allocation it was handed part of. See
 [What the separation is](#what-the-separation-is).
 
 Memory from `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` cannot be shared
-this way: `export` raises. A model actor runs with torch's default allocator,
-and `RUNNER_ENV` does not pass the variable to a runner.
+this way: `export` raises. A model actor runs with `max_split_size_mb:64`
+instead, and `RUNNER_ENV` does not pass the variable to a runner.
 
 ## Message catalog
 
