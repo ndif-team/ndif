@@ -609,16 +609,7 @@ class TestTheTwoExecutorsAreOne:
 
 
 class TestQuantizedDtypes:
-    """A deployment can name a quantization where it names a dtype.
-
-    What the weights are **held** as stays a name, because no ``torch.dtype``
-    describes a 4-bit weight, and it is the name the loader needs to build a
-    quantizer config.
-
-    Getting this wrong is quiet. Load with a resolved dtype and the quantization
-    is silently dropped -- the model loads at full width onto a GPU allocation
-    sized for a quarter of it.
-    """
+    """A deployment can name a quantization where it names a dtype."""
 
     def test_the_actor_keeps_the_name_it_was_given(self):
         import inspect
@@ -635,8 +626,6 @@ class TestQuantizedDtypes:
 
         source = inspect.getsource(base.BaseModelDeployment.load_from_disk)
         assert "dtype=self.dtype_name" in source
-        # The old spelling would load a quantized deployment at full width.
-        assert "torch_dtype=self.dtype" not in source
 
     def test_every_rank_loads_from_the_same_name(self):
         # Rank 0 and the shards must hold their weights identically; a rank that

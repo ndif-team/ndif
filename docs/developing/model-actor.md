@@ -50,8 +50,6 @@ all five by name; anything else lands in `self.kwargs`, forwarded verbatim into
 `from_model_key` at load time. `trust_remote_code` is not an argument: `from_model_key`
 reads it off the model key
 ([Models and Deployment](../operating/models-and-deployment.md#trust_remote_code-in-the-model-key)).
-`dtype` is kept as `dtype_name`, the name the loader is handed (a quantization name
-like `nf4` is not a `torch.dtype`).
 
 `__init__` connects Loki and Influx first — each Ray actor is its own process, so
 sinks installed on the driver don't exist here. Their config arrives via the actor's
@@ -252,8 +250,8 @@ shards prove they can *build* a block before rank 0 commits to a forward pass.
 - `BaseModelDeployment.commit` is the seam between *can this request run* and
   *running it* — empty in the base actor, where the tensor-parallel one releases its
   other ranks.
-- `execute_traced_block` seeds the block and brackets `tracer.execute` in
-  `inc()`/`dec()` the way the client's `Tracer.__exit__` does, so
+- `execute_traced_block` seeds the block and brackets
+  `tracer.execute` in `inc()`/`dec()` the way the client's `Tracer.__exit__` does, so
   `nnsight.save()` records into this thread's save set. Saves are matched **by
   identity** against frame locals — an unbound `.save()` has no name and never
   appears in the result.

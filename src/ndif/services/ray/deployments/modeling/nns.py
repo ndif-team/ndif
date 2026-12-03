@@ -7,9 +7,9 @@ metrics, uploads — belongs to the actor in `base.py`.
 
 Separate from that actor for two reasons. It is the one part of a request the
 **tensor-parallel shards** also run, and they must run it *identically*. And a
-shard has no use for the actor's world: importing `base.py` would pull Ray, boto3
-and influxdb_client into a process that only ever runs a block, and connect to
-the object store on the way past.
+shard has no use for the actor's world: importing
+`base.py` would pull Ray, boto3 and influxdb_client into a process that only ever
+runs a block, and connect to the object store on the way past.
 
 Building the block and running it are separate calls because a tensor-parallel
 group needs to get between them: every rank proves it can *build* the block
@@ -79,13 +79,14 @@ def prepare_traced_block(model, payload, compress, deserialize):
 def execute_traced_block(tracer, seed: Optional[int] = None):
     """Run an already-built block and return the values it saved.
 
-    Runs the block bracketed in a trace scope, and collects the values it marked
-    with ``nnsight.save()``.
+    Runs the block bracketed
+    in a trace scope, and collects the values it marked with ``nnsight.save()``.
 
     Shared with the tensor-parallel shards rather than reimplemented there,
     because every rank has to execute a block *identically* — the seed in
-    particular, since ranks that disagree on it reduce tensors computed from
-    different things. Two copies of this would be two chances to drift.
+    particular, since ranks that disagree on it reduce
+    tensors computed from different things. Two copies of this would be two
+    chances to drift.
     """
     # Immediately before the block, not before deserializing it: what has to
     # match across processes is the state the *user's* code draws from.

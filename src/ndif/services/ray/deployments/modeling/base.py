@@ -198,8 +198,6 @@ class BaseModelDeployment:
         model = HuggingFaceModel.from_model_key(
             self.model_key,
             dispatch=True,
-            # The name, not the resolved dtype: a quantization has to reach
-            # nnsight's loader as a name for it to build a quantizer config.
             dtype=self.dtype_name,
             **placement,
             **self.kwargs,
@@ -508,8 +506,9 @@ class BaseModelDeployment:
 
         Records the running thread's id so run() can interrupt it, deserializes the
         block against this actor's persistent objects (timed, since run() reports
-        deserialize_ms), collects the ``nnsight.save()``-marked values, and
-        CPU-relocates them into the blob run() uploads.
+        deserialize_ms),
+        collects the ``nnsight.save()``-marked values, and CPU-relocates them into
+        the blob run() uploads.
         """
         self.execution_ident = threading.current_thread().ident
 

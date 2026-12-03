@@ -6,18 +6,6 @@ else. So the same script must return the same bytes either way. That invariant i
 the whole reason the sandbox is shaped as it is, and it is the one thing about it
 no other test checks.
 
-It was false, twice over, and neither failure raised anything:
-
-* the runner had no autocast region, so a tensor the *block* made came back
-  float32 untrusted and bfloat16 in-process;
-* and the host had none around the forward it drives on the runner's behalf, so
-  the *model's own* arithmetic ran uncast — identical token ids and embeddings,
-  diverging inside the first transformer block, 6.5e-3 relative in the logits.
-
-Both were found by measuring by hand. What replaced the measurement was a set of
-`inspect.getsource` substring assertions, which pass whether or not the numbers
-agree. This is the measurement, kept.
-
 Needs a running server with the suite's model deployed, like the rest of the
 remote tests. nnsight has no `trusted` on its request envelope — the server reads
 it from the request body, where an API key would normally stamp it — so this
@@ -82,7 +70,7 @@ def _run(model):
     """One trace, returning everything worth comparing.
 
     ``made`` is the load-bearing one: a tensor the *block* computes rather than
-    one the model returns, and the only value whose dtype ever differed.
+    one the model returns.
     """
     with model.trace(PROMPT, remote=True):
         hidden = model.transformer.h[5].output[0].save()
@@ -127,7 +115,6 @@ class TestTheTwoPathsAgree:
         )
 
     def test_a_block_made_tensor_keeps_the_blocks_dtype(self, runs):
-        # `hidden.float() @ ...` is float32 arithmetic, as it is in a local trace.
         trusted, _, untrusted = runs
 
         assert trusted["made"].dtype == torch.float32

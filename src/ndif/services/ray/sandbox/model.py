@@ -105,10 +105,6 @@ class SandboxModelDeployment(BaseModelDeployment):
         # no work outstanding on the memory it shares with this actor.
         settled = False
         try:
-            # The env rides along because the runner has a weightless model,
-            # and the env can reshape its tree (a PEFT adapter), which the ids in
-            # the payload are about to be resolved against. The base applied the
-            # same dict to this actor's model moments ago.
             link.send(Payload(request.payload, request.compress, request.env))
             driver = SandboxDriver(
                 self.model,

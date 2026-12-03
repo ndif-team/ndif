@@ -74,9 +74,10 @@ def _run(link, blob: bytes, compress: bool, env: "dict | None" = None) -> None:
         terminal = Failed(str(error), type(error).__name__)
     else:
         try:
-            # The shared executor, not a copy of it: the save collection has to
-            # be identical to the in-process path, or the same block returns
-            # different values depending on whether the request was trusted.
+            # The shared executor, not a copy of it: the
+            # save collection has to be identical to the in-process path, or the
+            # same block returns different numbers depending on whether the
+            # request was trusted.
             saved = execute_traced_block(tracer)
             buffer = io.BytesIO()
             torch.save(saved, buffer, pickle_module=cpu_pickle_module(), pickle_protocol=4)
