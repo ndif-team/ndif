@@ -186,6 +186,25 @@ class TestEviction:
         )
 
 
+class TestRestore:
+    """A WARM replica comes back at the size it was placed with."""
+
+    def test_the_restoring_call_does_not_resize_it(self):
+        node = make_node()
+        placed, restoring = 40_000_000_000, 30_000_000_000
+        replica_id = node.deploy(
+            "m", node.evaluate("m", placed), placed, actor_class=Parkable
+        )
+        node.deployments["m"][replica_id].loading = False
+        node.evict("m", replica_id)
+
+        node.deploy("m", node.evaluate("m", restoring), restoring)
+
+        restored = node.deployments["m"][replica_id]
+        assert restored.size_bytes == placed
+        assert list(restored.gpus.values()) == [placed]
+
+
 class TestCacheEntryContract:
     """The evaluator's cache entry carries everything the status reads off it.
 
