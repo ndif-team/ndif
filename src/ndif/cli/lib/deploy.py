@@ -90,7 +90,7 @@ def deploy(
                 spec.get("task"), spec.get("trust_remote_code", False),
             )
             emit(on_message, f"  Model key: {model_key}")
-            if spec.get("task") is None:
+            if spec.get("task") is None and extract_task_from_model_key(model_key):
                 emit(on_message,
                      f"  Task not given; inferred "
                      f"'{extract_task_from_model_key(model_key)}' from the checkpoint")

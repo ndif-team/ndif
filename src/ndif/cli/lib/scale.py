@@ -24,6 +24,7 @@ def scale(
     n: int = 1,
     revision: Optional[str] = None,
     task: Optional[str] = None,
+    envoy_class: Optional[str] = None,
     trust_remote_code: bool = False,
     model_key: Optional[str] = None,
     actor_class: Optional[str] = None,
@@ -61,10 +62,11 @@ def scale(
 
     if model_key is None:
         model_key = get_model_key(
-            checkpoint, revision, task=task, trust_remote_code=trust_remote_code
+            checkpoint, revision, envoy_class, task=task,
+            trust_remote_code=trust_remote_code,
         )
         emit(on_message, f"  Model key for {checkpoint}: {model_key}")
-        if task is None:
+        if task is None and extract_task_from_model_key(model_key):
             emit(on_message,
                  f"  Task not given; inferred "
                  f"'{extract_task_from_model_key(model_key)}' from the checkpoint")

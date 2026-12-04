@@ -10,6 +10,8 @@ from ..lib.evict import NDIFConnectivityError, evict as evict_lib
 @click.option("--revision", default=None, help="Model revision/branch.")
 @click.option("--task", default=None,
               help="Pipeline task of the deployment to evict (inferred when unset).")
+@click.option("--envoy-class", "envoy_class", default=None,
+              help="nnsight class the deployment was made with (default: TransformersModel).")
 @click.option("--trust-remote-code", "trust_remote_code", is_flag=True,
               help="The deployment was made with its own modelling code allowed (HF "
                    "trust_remote_code); part of the key, so needed to name it.")
@@ -17,7 +19,7 @@ from ..lib.evict import NDIFConnectivityError, evict as evict_lib
               help="Target a single replica by id (requires exactly one checkpoint).")
 @click.option("--all", "evict_all", is_flag=True, help="Evict every HOT deployment.")
 @click.option("--ray-address", default=None, help="Ray address (default: NDIF_RAY_ADDRESS).")
-def evict(checkpoints, revision, task, trust_remote_code, replica, evict_all,
+def evict(checkpoints, revision, task, envoy_class, trust_remote_code, replica, evict_all,
           ray_address):
     """Evict (remove) replicas of one or more model deployments.
 
@@ -53,6 +55,7 @@ def evict(checkpoints, revision, task, trust_remote_code, replica, evict_all,
             result = evict_lib(
                 checkpoints=[(cp, revision) for cp in checkpoints],
                 task=task,
+                envoy_class=envoy_class,
                 trust_remote_code=trust_remote_code,
                 replica=replica,
                 ray_address=ray_address,

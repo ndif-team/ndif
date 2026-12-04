@@ -71,6 +71,21 @@ class ArchitectureMismatchError(RequestError):
         )
 
 
+class UntrustedOnDiffusionError(RequestError):
+    """An untrusted request reached a diffusion pipeline.
+
+    The runner batches a request's invokes with nnsight's base ``Batcher``, which
+    does not know a denoiser's guidance-doubled batch, so a request with several
+    invokes would read another invoke's rows without an error.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This model is a diffusion pipeline, which runs requests with trusted "
+            "access only. Ask the maintainers of this NDIF server for trusted access."
+        )
+
+
 class UntrustedOnCPUError(RequestError):
     """An untrusted request reached a model that is not on a GPU.
 
