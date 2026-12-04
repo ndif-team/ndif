@@ -190,8 +190,6 @@ class TestRestore:
     """A WARM replica comes back at the size it was placed with."""
 
     def test_the_restoring_call_does_not_resize_it(self):
-        # A request restores a replica with a bare config, so the size evaluated
-        # for that call carries the cluster's default padding, not the replica's.
         node = make_node()
         placed, restoring = 40_000_000_000, 30_000_000_000
         replica_id = node.deploy(
@@ -200,7 +198,7 @@ class TestRestore:
         node.deployments["m"][replica_id].loading = False
         node.evict("m", replica_id)
 
-        node.deploy("m", node.evaluate("m", restoring), restoring, actor_class=Parkable)
+        node.deploy("m", node.evaluate("m", restoring), restoring)
 
         restored = node.deployments["m"][replica_id]
         assert restored.size_bytes == placed

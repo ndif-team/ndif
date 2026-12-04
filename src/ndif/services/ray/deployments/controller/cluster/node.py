@@ -406,11 +406,10 @@ class Node:
         gpus: Optional[int] = None,
         per_gpu_bytes: Optional[int] = None,
     ) -> Candidate:
-        cached = model_key in self.cache and bool(self.cache[model_key])
+        cached = next(iter(self.cache.get(model_key, {}).values()), None)
         if cached:
-            # The WARM replica comes back at the size it was placed with; the
-            # caller's size is for a new replica, from a config that may be bare.
-            model_size_in_bytes = next(iter(self.cache[model_key].values())).size_bytes
+            # The caller's size describes a new replica, not this parked one.
+            model_size_in_bytes = cached.size_bytes
 
         if gpus is not None:
             # Asked for outright. Still has to be a count the model shards into:
