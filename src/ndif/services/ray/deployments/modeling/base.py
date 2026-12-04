@@ -433,9 +433,16 @@ class BaseModelDeployment:
             deserialize_ms=deserialize_ms, upload_ms=upload_ms,
         )
 
-    async def cancel(self, reason: Optional[str] = None) -> None:
+    def capacity(self) -> int:
+        """How many requests this actor runs at once."""
+        return 1
+
+    async def cancel(
+        self, reason: Optional[str] = None, request_id: Optional[str] = None
+    ) -> None:
         """Request cancellation of the in-flight execution, if any (``reason``: see
-        :data:`KILL_REASON_PREEMPTED`)."""
+        :data:`KILL_REASON_PREEMPTED`). ``request_id`` names the request, for an
+        actor that runs several."""
         if self.execution_ident is not None:
             self.kill_reason = reason
             self.kill_switch.set()
