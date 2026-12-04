@@ -193,6 +193,8 @@ def test_the_actor_loads_under_its_model_and_replica(monkeypatch):
 
 
 def test_the_actor_runs_a_request_under_its_replica_and_the_request():
+    import torch
+
     from ndif.services.ray.deployments.modeling.base import BaseModelDeployment
 
     def unloadable(env):
@@ -202,7 +204,9 @@ def test_the_actor_runs_a_request_under_its_replica_and_the_request():
     actor.model_key, actor.replica_id, actor.cached = "m", REPLICA, False
     actor.gpu_mem_bytes_by_id, actor.kill_switch = {}, asyncio.Event()
     actor.model = SimpleNamespace(
-        _remoteable_set_env=unloadable, interleaver=SimpleNamespace(cancel=lambda: None)
+        _remoteable_set_env=unloadable,
+        interleaver=SimpleNamespace(cancel=lambda: None),
+        _module=torch.nn.Module(),
     )
     seen = []
     request = SimpleNamespace(
