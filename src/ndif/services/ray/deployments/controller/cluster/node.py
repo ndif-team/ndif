@@ -209,6 +209,7 @@ class Node:
             if not self.cache[model_key]:
                 del self.cache[model_key]
             self.cpu_resources.release(cached_deployment.size_bytes)
+            size_bytes = cached_deployment.size_bytes
 
         if replica_id is None:
             replica_id = _new_replica_id()
@@ -406,6 +407,10 @@ class Node:
         per_gpu_bytes: Optional[int] = None,
     ) -> Candidate:
         cached = model_key in self.cache and bool(self.cache[model_key])
+        if cached:
+            # The WARM replica comes back at the size it was placed with; the
+            # caller's size is for a new replica, from a config that may be bare.
+            model_size_in_bytes = next(iter(self.cache[model_key].values())).size_bytes
 
         if gpus is not None:
             # Asked for outright. Still has to be a count the model shards into:
