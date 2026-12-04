@@ -1,6 +1,6 @@
 ---
 title: Models and Deployment
-one_liner: Getting a model running on an NDIF — model keys, every way a deployment gets created, the per-model config fields, `trust_remote_code` in the key, how GPU memory is checked before a deploy is accepted, tensor parallelism, pinning, eviction, export, and PEFT adapters.
+one_liner: Getting a model running on an NDIF — model keys, every way a deployment gets created, the per-model config fields, `trust_remote_code` in the key, how GPU memory is checked before a deploy is accepted, tensor parallelism, pinning, eviction, export, PEFT adapters, and diffusion pipelines.
 tags: [operating, controller, cli, ray, runbook, gotchas]
 related: [docs/concepts/deployments-and-eviction.md, docs/operating/cli.md, docs/operating/dashboard.md, docs/operating/configuration.md, docs/operating/quickstart.md, docs/concepts/queue-and-scheduling.md, docs/concepts/auth-and-limits.md, docs/concepts/sandbox-execution.md, docs/developing/controller-internals.md, docs/developing/model-actor.md, docs/reference/env-vars.md, docs/runbooks/deploy-and-pin-a-model.md, docs/runbooks/model-oom-on-deploy.md]
 sources: [src/ndif/common/types.py, src/ndif/services/api/auth.py, src/ndif/cli/lib/deploy.py, src/ndif/cli/lib/evict.py, src/ndif/cli/lib/models.py, src/ndif/cli/lib/model_config.py, src/ndif/cli/lib/scale.py, src/ndif/cli/commands/export.py, src/ndif/common/schema/controller.py, src/ndif/services/ray/deployments/controller/controller.py, src/ndif/services/ray/deployments/controller/cluster/cluster.py, src/ndif/services/ray/deployments/controller/cluster/node.py, src/ndif/services/ray/deployments/controller/cluster/evaluator.py, src/ndif/services/ray/deployments/controller/cluster/deployment.py, src/ndif/services/ray/deployments/modeling/base.py, src/ndif/services/ray/queue/replica.py, src/ndif/services/ray/queue/processor.py, src/ndif/services/dashboard/backend/routers/deployments.py, src/ndif/services/dashboard/jobs/reconcile.py]
@@ -55,7 +55,8 @@ wrapper class on the meta device (no weights, no GPU) and calling nnsight's
   `trust_remote_code=True`; see
   [`trust_remote_code` in the model key](#trust_remote_code-in-the-model-key).
 - **The wrapper class**, `nnsight.modeling.transformers.TransformersModel` by
-  default (`DEFAULT_ENVOY_CLASS`).
+  default (`DEFAULT_ENVOY_CLASS`); `--envoy-class` names another, as for a
+  [diffusion pipeline](#diffusion-pipelines).
 
 The client sends the key it computed; the server never guesses. "Model not
 deployed" is almost always a key mismatch — compare `ndif status --json-output`
@@ -353,6 +354,45 @@ invisible to the server. The **client** needs `peft` too, to graft the adapter's
 architecture onto its meta model so its module paths match the server's. A bad
 adapter id surfaces as a normal user-facing `ERROR` with the real message.
 
+## Diffusion pipelines
+
+A diffusers pipeline is served through nnsight's `DiffusionModel`. The class is
+part of the model key, so it is named on `ndif deploy` and on every later `scale`,
+`evict` and `restart`:
+
+```bash
+ndif deploy stable-diffusion-v1-5/stable-diffusion-v1-5 \
+    --envoy-class nnsight.modeling.diffusion.DiffusionModel
+```
+
+or in models.yaml:
+
+```yaml
+models:
+  - checkpoint: stable-diffusion-v1-5/stable-diffusion-v1-5
+    envoy_class: nnsight.modeling.diffusion.DiffusionModel
+```
+
+The key holds no task. A client's `DiffusionModel(repo, task="image-to-image")`
+sends its task with each request, and the actor builds that task's pipeline from
+the loaded components before running it, so one deployment serves every task.
+
+- **The safety checker is off.** `BaseModelDeployment.load_from_disk` sets the
+  pipeline's `safety_checker` to `None`, so images come back unfiltered. The
+  module stays loaded, because a client's model tree has it.
+- **The size is every component's**, counted from a meta build of the pipeline:
+  denoiser, text encoders, VAE and safety checker. The status shows no config.
+- **Decoding can outgrow the default padding.** The VAE's decode takes memory
+  in proportion to the images in a request: about 0.9 GB per 512 px image for
+  stable-diffusion-v1-5 in bfloat16, which is all of the default padding for
+  that model. Give a pipeline a `padding_bias` for the images per request it
+  serves.
+- **Trusted requests only.** An untrusted one fails with
+  `UntrustedOnDiffusionError` ([Sandbox Execution](../concepts/sandbox-execution.md)
+  says why).
+- **One card.** A pipeline that needs more than one is not supported.
+- The server needs `diffusers` 0.40 or later (the `ext` extra).
+
 ## Worked example
 
 On the compose stack, deploy gpt2 pinned, check it, and take it back down:
@@ -378,9 +418,10 @@ A client reaches it with
   computes the shortfall first).
 - **`ndif evict --all` sweeps pinned deployments too**, and reads only the HOT
   set.
-- **A deployment made with `--trust-remote-code` is named with it**, on
-  `ndif scale`, `ndif evict` and `ndif restart` alike: the flag is part of the
-  key, and without it those commands mint the key of a different model.
+- **A deployment made with `--trust-remote-code` or `--envoy-class` is named
+  with it**, on `ndif scale`, `ndif evict` and `ndif restart` alike: the flag is
+  part of the key, and without it those commands mint the key of a different
+  model.
 
 ## Related
 

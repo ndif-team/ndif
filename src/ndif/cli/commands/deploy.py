@@ -19,6 +19,9 @@ from ..lib.model_config import load_model_config
               help="Pipeline task (text-generation, fill-mask, ...). Part of the model "
                    "key, so clients must load with the same task; inferred from the "
                    "checkpoint when unset.")
+@click.option("--envoy-class", "envoy_class", default=None,
+              help="Import path of the nnsight class the model is wrapped in (default: "
+                   "nnsight.modeling.transformers.TransformersModel). Part of the model key.")
 @click.option("--trust-remote-code", "trust_remote_code", is_flag=True,
               help="Let the checkpoint's own modelling code run at load (HF "
                    "trust_remote_code). Part of the model key, so clients must load "
@@ -43,7 +46,7 @@ from ..lib.model_config import load_model_config
 @click.option("--max-tp", "max_tp", type=int, default=None,
               help="Largest tensor-parallel degree to use; 0 to never place this model tensor-parallel.")
 @click.option("--ray-address", default=None, help="Ray address (default: NDIF_RAY_ADDRESS).")
-def deploy(checkpoints, config_file, sync, revision, task, trust_remote_code,
+def deploy(checkpoints, config_file, sync, revision, task, envoy_class, trust_remote_code,
            pinned, replicas, actor_class, dtype, gpus, size_bytes, padding_factor,
            padding_bias, max_tp, ray_address):
     """Deploy one or more models.
@@ -95,6 +98,7 @@ def deploy(checkpoints, config_file, sync, revision, task, trust_remote_code,
                 default_size_bytes=size_bytes,
                 default_gpus=gpus,
                 default_max_tp=max_tp,
+                default_envoy_class=envoy_class,
             )
         except (FileNotFoundError, ValueError) as e:
             raise click.ClickException(str(e))
@@ -102,6 +106,7 @@ def deploy(checkpoints, config_file, sync, revision, task, trust_remote_code,
     else:
         specs = [
             {"checkpoint": cp, "revision": revision, "task": task,
+             "envoy_class": envoy_class,
              "trust_remote_code": trust_remote_code, "pinned": pinned,
              "replicas": replicas, "actor_class": actor_class,
              "dtype": dtype, "gpus": gpus,

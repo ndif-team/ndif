@@ -40,6 +40,7 @@ a GPU:
 | `test_sandbox_template.py` | runners forked from a `Template`: one serves a request, forks draw their own random numbers, stop and template close end them, a runner whose parent is gone exits, and CUDA starts early only with `NDIF_SANDBOX_PRELOAD_CUDA`, on the card the runner is given |
 | `test_sandbox_host.py` | the actor's half: `SandboxModelDeployment.run_in_runner` with a real pool of one runner, the block's prints reaching the client as `LOG`, and a model on the CPU refusing an untrusted request |
 | `test_sandbox_egress.py` | a runner confined by `NDIF_SANDBOX_EGRESS`: its block reaches a stand-in proxy through the door and cannot dial the proxy's own address, a pool without a template confines its runners too, a runner that cannot be confined does not start, and the door adds the proxy's authority to the certificate bundle. The confined cases skip on a host without unprivileged user namespaces |
+| `test_diffusion.py` | serving a `DiffusionModel`: the load turning the safety checker off, WARM→HOT, the untrusted refusal, the status's repo id and `--envoy-class` reaching the key. The load and restore cases skip without a GPU |
 
 **Offline** — no model, no server, no GPU:
 
