@@ -128,11 +128,25 @@ class IPCEnvoy(Envoy):
         return result
 
     def __call__(self, *args, hook=False, **kwargs):
-        # An ad-hoc module call (e.g. the logit lens): the module lives on the host,
-        # so park on a `Call` request with the inputs, run its forward there, and
-        # hand the output back. `hook` mirrors Envoy.__call__ (direct forward vs
-        # full module).
-        return getcurrent().parent.switch(Call(self.path, hook, args, kwargs))
+        """An ad-hoc module call, e.g. the logit lens: the host runs the module.
+
+        The module's weights are on the host, so the call is a `Call` request
+        carrying the inputs. The host runs the module (``controls.call``) and
+        answers with its output. ``hook`` goes to the host's ``Envoy.__call__``
+        and means what it does there: False runs the module with the trace
+        stood down, True lets the trace watch the call.
+
+        Inside a trace the request is a park, like any other the host answers.
+        Between two traces of a session there is no worker to park, and it is a
+        message of its own.
+        """
+        request = Call(self.path, hook, args, kwargs)
+        try:
+            Mediator.current("a module call")
+        except ValueError:
+            (answer,) = self.interleaver.link.request(request, Reply).args
+            return answer
+        return getcurrent().parent.switch(request)
 
 
 class IPCSource:
