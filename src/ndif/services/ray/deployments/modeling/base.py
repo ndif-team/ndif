@@ -2,9 +2,7 @@
 
 The controller places a model actor per replica and drives its HOT<->WARM
 transitions (``to_cache`` / ``from_cache``); the queue's replica dispatches
-requests to it (``run``). This actor loads the weights from the local cache,
-dispatches them across the assigned GPUs, and runs the user's traced block
-against the model in-process.
+requests to it (``run``).
 """
 
 import asyncio
@@ -61,26 +59,17 @@ from .util import (
 logger = logging.getLogger("ndif.modeling")
 
 # cancel(reason=...) value meaning "this request was not at fault and is still
-# runnable — re-queue it rather than failing it". Set when a replica is parked
-# (HOT->WARM) out from under a running request. Any other reason, including the
-# default of none, is treated as a genuine cancellation.
+# runnable — re-queue it rather than failing it".
 KILL_REASON_PREEMPTED = "preempted"
 
 
 class BaseModelDeploymentArgs(BaseModel):
-    """Constructor arguments the controller passes to a model actor.
-
-    The controller sets ``model_key`` / ``execution_timeout`` / ``dtype`` and then
-    injects the assigned GPU allocation as ``gpu_mem_bytes_by_id``, and the
-    replica's id as ``replica_id``, before ``create``.
-    """
+    """Constructor arguments the controller passes to a model actor."""
 
     model_key: MODEL_KEY
     replica_id: Optional[REPLICA_ID] = None
     execution_timeout: Optional[float] = None
     gpu_mem_bytes_by_id: Dict[int, int] = {}
-    # torch dtype name (e.g. "bfloat16"). Must match the dtype the controller's
-    # evaluator estimated this model's size with, or GPU accounting is wrong.
     dtype: str = "bfloat16"
 
 
@@ -88,13 +77,8 @@ class BaseModelDeployment:
     """Base model actor. See module docstring."""
 
     #: Whether a replica of this actor can be parked HOT->WARM rather than torn
-    #: down. True here: the weights move to CPU and back with `to_cache` /
-    #: `from_cache`, which is the cheap way to free a GPU.
-    #:
-    #: An actor sets this False when parking cannot work for it, and the
-    #: controller then evicts its replicas outright instead of caching them.
-    #: Read off the *class*, before any replica exists, because the decision is
-    #: made while choosing what to evict.
+    #: down. Read off the class, before any replica exists, because the decision
+    #: is made while choosing what to evict.
     CACHEABLE: bool = True
 
     def __init__(
@@ -105,9 +89,7 @@ class BaseModelDeployment:
         dtype: str = "bfloat16",
         replica_id: Optional[REPLICA_ID] = None,
     ) -> None:
-        # Install the telemetry sinks in this actor's worker process (each Ray
-        # actor is its own process, so they must be set up here, not on the
-        # driver): Loki for logs, InfluxDB for metrics.
+        # Install the telemetry sinks here: each Ray actor is its own process.
         from .....common.providers.influx import InfluxProvider
         from .....common.providers.loki import LokiProvider
 
@@ -119,33 +101,16 @@ class BaseModelDeployment:
         self.execution_timeout = execution_timeout
         self.gpu_mem_bytes_by_id = gpu_mem_bytes_by_id or {}
         # Two halves of one setting, because a quantization is not a torch.dtype.
-        #
-        # `dtype_name` is what was asked for and what the loader is handed:
-        # nnsight turns a name like "nf4" into a quantizer config, which nothing
-        # of type torch.dtype can carry. `dtype` is what the model *computes* in
-        # -- the same thing for an ordinary dtype, the format's compute dtype for
-        # a quantization -- and is what user execution autocasts to and what the
-        # sandbox runner is told, neither of which cares how the weights are
-        # stored.
         self.dtype_name = dtype
         self.dtype = resolve_dtype(dtype)
         self.model = None
         self.cached = False
 
-        # Execution runs on a worker thread so run() can time it out or cancel
-        # it; kill_switch signals a cancel, execution_ident is that thread's id.
         self.kill_switch = asyncio.Event()
-        # Why the kill switch was set. run() needs this to decide whether the
-        # request is retryable (PREEMPTED -> the replica is being parked, so
-        # re-queue it) or genuinely cancelled (-> tell the user and stop).
-        # Deliberately NOT inferred from "the switch fired": a caller that
-        # cancels for some other reason must not have its request silently
-        # re-queued, which — since re-queues go to the *front* — would re-run it
-        # forever. Unset means "genuine cancellation", the safe default.
+        # Explicit: re-queues go to the front, so a re-queued cancel re-runs forever.
         self.kill_reason: Optional[str] = None
         self.execution_ident: Optional[int] = None
 
-        # Held so we can kill+restart ourselves after an unrecoverable failure.
         self.runtime_context = ray.get_runtime_context()
 
         with bind(model_key=model_key, replica_id=replica_id):
@@ -153,44 +118,26 @@ class BaseModelDeployment:
         # The first request's imports, so the freeze below covers them.
         from .....common.providers.redis import RedisProvider  # noqa: F401
 
-        # Move the loaded model's objects (hundreds of thousands) out of the
-        # collector's reach so the full gc.collect in cleanup() no longer scans
-        # them on every request. Nothing per-request exists yet, so nothing
-        # frozen here is ever garbage. from_cache does not refreeze: a request
-        # preempted by to_cache may still have a thread running then.
+        # Move the loaded model's objects out of the collector's reach so the full
+        # gc.collect in cleanup() does not scan them on every request. Nothing
+        # per-request exists yet, so nothing frozen here is ever garbage. from_cache
+        # does not refreeze: a request preempted by to_cache may still have a
+        # thread running then.
         gc.collect()
         gc.freeze()
 
         logger.info(f"ModelActor constructed for {model_key}")
 
     def load_from_disk(self) -> HuggingFaceModel:
-        """Load weights from the local cache and dispatch them onto the GPUs.
-
-        Across several cards, accelerate places the model within the
-        ``max_memory`` map (``device_map="balanced"``). A CUDA sync ensures every
-        async copy has landed before we verify placement. The model is
-        inference-only, so grads are disabled on every parameter.
-
-        **One card is a different call, not a degenerate case of the same one.**
-        A model loads through ``transformers.pipeline``, and when a device map
-        resolves to a single device the pipeline factory puts the model on
-        ``cuda:0`` — whatever the map said. Measured on transformers 5.15: both
-        ``device_map="balanced", max_memory={2: ...}`` and ``device_map={"": 2}``
-        land every tensor on cuda:0, while the same maps through
-        ``AutoModel.from_pretrained`` land correctly on cuda:2. Only the explicit
-        ``device=`` argument is honored.
-
-        It stays hidden while every model gets card 0. It surfaces the moment one
-        doesn't — a second model on a busy cluster — as this actor refusing to
-        start with "'transformer.wte.weight' is on cuda:0, outside the assigned
-        set [2]", which is `verify_device_placement` doing its job.
-        """
+        """Load weights from the local cache and dispatch them onto the GPUs."""
         started_at = time.time()
 
         set_default_gpu(self.gpu_mem_bytes_by_id)
         set_process_limits(self.gpu_mem_bytes_by_id)
 
         gpu_ids = sorted(self.gpu_mem_bytes_by_id)
+        # transformers.pipeline puts a model whose device map resolves to one card
+        # on cuda:0, whatever the map said; only device= is honored.
         if len(gpu_ids) == 1:
             placement = {"device": gpu_ids[0]}
         else:
@@ -226,18 +173,7 @@ class BaseModelDeployment:
         return model
 
     async def to_cache(self) -> None:
-        """Offload weights GPU->CPU (HOT->WARM), freeing the GPU memory.
-
-        Cancels any in-flight execution first (we're about to move the weights
-        out from under it), moves the whole module to CPU in one pass, then drops
-        the now-dangling CUDA allocations so the freed VRAM is returned to the
-        driver.
-
-        The cancel is flagged ``PREEMPTED`` because the request it interrupts did
-        nothing wrong: run() turns that into a ``CachedActorError`` so the queue
-        re-queues it, matching what happens when an eviction removes the actor
-        outright instead of parking it.
-        """
+        """Offload weights GPU->CPU (HOT->WARM), freeing the GPU memory."""
         await self.cancel(KILL_REASON_PREEMPTED)
 
         self.model._module.to("cpu")
@@ -258,11 +194,7 @@ class BaseModelDeployment:
                 )
 
     def from_cache(self, gpu_mem_bytes_by_id: Dict[int, int]) -> None:
-        """Restore weights CPU->GPU (WARM->HOT) under the new GPU allocation.
-
-        Re-applies the per-process memory caps for the (possibly reassigned)
-        GPUs and moves the already-resident CPU weights onto them.
-        """
+        """Restore weights CPU->GPU (WARM->HOT) under the new GPU allocation."""
         self.gpu_mem_bytes_by_id = gpu_mem_bytes_by_id
 
         started_at = time.time()
@@ -405,17 +337,12 @@ class BaseModelDeployment:
     def execute(self, request: "BackendRequestModel") -> "tuple[bytes, float]":
         """Worker-thread body: deserialize, run the block, torch.save the result.
 
-        Records the running thread's id so run() can interrupt it, deserializes the
-        block against this actor's persistent objects (timed, since run() reports
-        deserialize_ms), autocasts user-created tensors to the model's dtype,
-        collects the ``nnsight.save()``-marked values, and CPU-relocates them into
-        the blob run() uploads. Autocast stays here because its state is thread-local.
+        Autocast is thread-local, so ``execute_traced_block`` enters it on this thread.
         """
         self.execution_ident = threading.current_thread().ident
 
-        # BackendRequestModel's override, not nnsight's RequestModel: it
-        # classifies every way this can fail into a caller-facing RequestError,
-        # so there is nothing to catch here.
+        # BackendRequestModel's override, not nnsight's: it classifies every way this
+        # can fail into a caller-facing RequestError, so there is nothing to catch here.
         tracer, deserialize_ms = prepare_traced_block(
             self.model,
             request.payload,
@@ -432,28 +359,14 @@ class BaseModelDeployment:
         return buffer.getvalue(), deserialize_ms
 
     def commit(self) -> None:
-        """The block is built and is about to run. Nothing to do here.
-
-        The seam between *can this request run* and *running it*. Deserializing is
-        where a request usually fails, and it touches nothing outside this
-        process, so an actor with anything to commit — another process to release,
-        a lock to take — wants to do it here rather than before, and get a clean
-        failure for a bad payload instead of a half-started one. See the
-        tensor-parallel actor, which releases its other ranks from here.
-        """
+        """Runs between build and run; the TP actor releases its ranks here."""
 
     @contextlib.contextmanager
     def execution_scope(self, request: "BackendRequestModel"):
-        """Context wrapping the raced wait. Captures the run's stdout *and stderr*
-        as LOG updates: both are process-global, so redirecting them on this
-        (event-loop) thread covers the worker thread, and the restore runs here —
-        off the thread that gets killed on timeout/cancel.
-
-        stderr matters as much as stdout. ``warnings.warn`` writes there, and so
-        does anything a library reports without failing — so without this a
-        warning raised while running a user's block goes to the actor's log and
-        the person who caused it never learns of it. A caveat that only exists
-        server-side is a caveat nobody reads.
+        """Context wrapping the raced wait. Captures the run's stdout and stderr,
+        where ``warnings.warn`` writes, as LOG updates: both are process-global, so
+        redirecting them on this (event-loop) thread covers the worker thread, and
+        the restore runs here — off the thread that gets killed on timeout/cancel.
 
         Two streams, not one: each buffers a partial line until its newline, so
         sharing an instance would interleave half-written output from both.
@@ -473,11 +386,7 @@ class BaseModelDeployment:
         kill_thread(self.execution_ident)
 
     def format_error(self, exception: BaseException) -> str:
-        """Format an execution failure for the client.
-
-        Drops nnsight internals (clean_traceback) and this actor's own wrapper
-        frames, leaving the user's code.
-        """
+        """Format an execution failure for the client."""
         # A rejected request (unreadable payload, architecture mismatch) has no
         # user frames to show — report the sentence it already carries.
         if isinstance(exception, RequestError):
@@ -488,16 +397,7 @@ class BaseModelDeployment:
         return "".join(traceback.format_exception(type(exception), exception, tb))
 
     def error_name(self, exception: BaseException) -> str:
-        """The name a failure is recorded under (``error_type`` in telemetry).
-
-        The exception's own class name here, where the block runs in-process and
-        the exception that reaches ``run`` *is* the failure. A subclass whose
-        failures arrive wrapped overrides this to name the real cause — the
-        sandbox's ``RunnerError`` is transport, and recording it made the same
-        user mistake count as ``OutOfOrderError`` trusted and ``RunnerError``
-        (or ``BrokenPipeError``) untrusted, attributing user errors to
-        infrastructure (#280).
-        """
+        """The name a failure is recorded under (``error_type`` in telemetry)."""
         return type(exception).__name__
 
     def report(
@@ -534,39 +434,19 @@ class BaseModelDeployment:
         )
 
     async def cancel(self, reason: Optional[str] = None) -> None:
-        """Request cancellation of the in-flight execution, if any.
-
-        Sets the kill switch that run() is waiting on; run() interrupts the
-        execution thread and reports the cancellation. No-op when nothing is
-        executing.
-
-        ``reason`` tells run() how to treat the request. Pass
-        :data:`KILL_REASON_PREEMPTED` when the request is still perfectly
-        runnable and should be re-queued (the replica is being parked out from
-        under it). Leave it unset for a genuine cancellation — the caller wants
-        this request *stopped* — and the user is told it was cancelled.
-        """
+        """Request cancellation of the in-flight execution, if any (``reason``: see
+        :data:`KILL_REASON_PREEMPTED`)."""
         if self.execution_ident is not None:
             self.kill_reason = reason
             self.kill_switch.set()
 
     def restart(self) -> None:
-        """Kill this actor and let Ray restart it with a fresh CUDA context.
-
-        Used to recover from failures the process can't come back from (a CUDA
-        device-side assert poisons the context for every later op). ``max_restarts=-1``
-        means Ray brings the replica back and it reloads the model.
-        """
+        """Kill this actor and let Ray restart it with a fresh CUDA context."""
         logger.warning(f"Restarting model actor for {self.model_key}")
         ray.kill(self.runtime_context.current_actor, no_restart=False)
 
     def cleanup(self) -> None:
-        """Reclaim per-request memory once execution is done.
-
-        Runs after every request (success or error) so intermediate activations
-        and result tensors don't accumulate across requests on the replica, and
-        resets the per-request cancellation state.
-        """
+        """Reclaim per-request memory once execution is done."""
         self.kill_switch.clear()
         self.kill_reason = None
         self.execution_ident = None
@@ -584,14 +464,9 @@ class BaseModelDeployment:
         """Compress a serialized result (``torch.save`` output) and meter its size.
 
         Shared by both routes back to the client, so a result is byte-identical
-        whether it travels over the socket or through the object store, and is
-        measured the same either way. The client decompresses under the same
-        ``compress`` flag it set on the request, and neither route tells it which
-        one was taken.
+        whether it travels over the socket or through the object store.
         """
-        # Match the request's compression so the client decompresses correctly.
-        # zstd level 1: near-lz4 speed with a better ratio — a good balance for
-        # the large tensor blobs here (the client unzips under request.compress).
+        # zstd level 1: near-lz4 speed with a better ratio.
         if request.compress:
             data = zstandard.ZstdCompressor(level=1).compress(data)
 
@@ -602,12 +477,7 @@ class BaseModelDeployment:
         return data
 
     def upload_bytes(self, request: "BackendRequestModel", data: bytes) -> str:
-        """Stage a prepared result blob in the object store and presign a GET.
-
-        Takes the blob from :meth:`prepare_result`, so it is already compressed
-        and metered. Used when the result is too large to hand back on the
-        response, or when there is no socket to hand it to.
-        """
+        """Stage a prepared result blob in the object store and presign a GET."""
         key = f"{request.id}.pt"
         ObjectStoreProvider.put(key, data)
 
