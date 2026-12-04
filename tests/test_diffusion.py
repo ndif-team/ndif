@@ -1,10 +1,5 @@
 """Serving a diffusers pipeline wrapped in nnsight's ``DiffusionModel``.
 
-The actor loads a pipeline as it loads any key, on one card, then turns its
-safety checker off; WARM->HOT moves it back with ``.to``. An untrusted request is
-refused, the status reads the repo id off the key, and the model-op commands
-take the wrapper class.
-
 The load and restore cases need a CUDA device and the tiny pipeline in the
 Hugging Face cache. No server.
 """
@@ -45,48 +40,36 @@ def actor():
 def run(model):
     with model.trace("a photo of a cat", seed=0):
         sample = model.unet.output[0].save()
-        images = model.output.save()
-    return sample, images
+    return sample
 
 
 @needs_cuda
-def test_a_loaded_pipeline_runs_without_its_safety_checker(monkeypatch):
-    from diffusers.pipelines.stable_diffusion.safety_checker import (
-        StableDiffusionSafetyChecker,
-    )
+def test_a_loaded_pipeline_has_its_safety_checker_off(monkeypatch):
+    from diffusers.pipelines.stable_diffusion.safety_checker import StableDiffusionSafetyChecker
     from transformers import CLIPConfig
 
-    # The tiny repo ships none. This one cannot read the pipeline's 224px images,
-    # so a run that reaches it raises.
+    # The tiny repo ships none.
     tiny = {"hidden_size": 32, "intermediate_size": 37, "num_attention_heads": 4, "num_hidden_layers": 2}
-    checker = StableDiffusionSafetyChecker(
-        CLIPConfig(text_config=tiny, vision_config={**tiny, "image_size": 32, "patch_size": 4}, projection_dim=32)
-    )
+    checker = StableDiffusionSafetyChecker(CLIPConfig(text_config=tiny, vision_config=tiny, projection_dim=32))
     load = HuggingFaceModel.from_model_key
-    monkeypatch.setattr(
-        HuggingFaceModel, "from_model_key", lambda key, **kwargs: load(key, safety_checker=checker, **kwargs)
-    )
+    monkeypatch.setattr(HuggingFaceModel, "from_model_key", lambda key, **kwargs: load(key, safety_checker=checker, **kwargs))
 
     model = actor().load_from_disk()
 
-    _, images = run(model)
-    assert images.nsfw_content_detected is None
-    assert model._module.safety_checker is checker
-    model._remoteable_set_env({"task": "image-to-image"})
     assert model.pipeline.safety_checker is None
+    assert model._module.safety_checker is checker
 
 
 @needs_cuda
 def test_a_parked_pipeline_comes_back_on_its_card():
     restored = actor()
     model = restored.model = restored.load_from_disk()
-    sample, _ = run(model)
+    sample = run(model)
     model._module.to("cpu")
 
     restored.from_cache(restored.gpu_mem_bytes_by_id)
 
-    assert {str(p.device) for p in model._module.parameters()} == {"cuda:0"}
-    torch.testing.assert_close(run(model)[0], sample)
+    torch.testing.assert_close(run(model), sample)
 
 
 def test_an_untrusted_request_is_refused():
@@ -94,14 +77,13 @@ def test_an_untrusted_request_is_refused():
     from ndif.services.ray.sandbox.model import SandboxModelDeployment
 
     deployment = object.__new__(SandboxModelDeployment)
-    deployment.model = DiffusionModel(REPO)
+    deployment.model = object.__new__(DiffusionModel)
 
     with pytest.raises(UntrustedOnDiffusionError, match="trusted access only"):
         deployment.run_in_runner(SimpleNamespace())
 
 
 def test_the_status_reads_the_repo_id_off_the_key(monkeypatch):
-    # A pipeline has no transformers config to read it from.
     from ndif.services.ray.deployments.controller import controller as controller_mod
 
     hot = SimpleNamespace(

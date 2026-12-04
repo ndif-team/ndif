@@ -67,7 +67,7 @@ def evict(
                                trust_remote_code=trust_remote_code)
             target_keys.append(mk)
             emit(on_message, f"  Model key for {cp}: {mk}")
-            if task is None:
+            if task is None and extract_task_from_model_key(mk):
                 emit(on_message,
                      f"  Task not given; inferred "
                      f"'{extract_task_from_model_key(mk)}' from the checkpoint")

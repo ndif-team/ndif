@@ -45,7 +45,7 @@ def restart(
             trust_remote_code=trust_remote_code,
         )
         emit(on_message, f"  Model key: {model_key}")
-        if task is None:
+        if task is None and extract_task_from_model_key(model_key):
             emit(on_message,
                  f"  Task not given; inferred "
                  f"'{extract_task_from_model_key(model_key)}' from the checkpoint")

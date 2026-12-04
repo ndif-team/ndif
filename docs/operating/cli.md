@@ -212,10 +212,12 @@ All of these connect via `ensure_ray_connected` (`src/ndif/cli/lib/_common.py`),
 which trusts `RayProvider.connected()` — Ray initialized, the address listening,
 *and* the controller resolvable — and does one reset-and-reconnect before
 failing with `Cannot connect to Ray at <url>`. Each resolves a checkpoint to a
-model key, which includes the task: `--task` when given, else inferred from the
-checkpoint as an nnsight client does. A deployment made with a non-default task
-or `--envoy-class` needs the same flag on every later `scale`, `evict` and
-`restart`.
+model key, which includes the task (a `DiffusionModel` key has none): `--task`
+when given, else inferred from the checkpoint as an nnsight client does. A
+deployment made with a non-default task or `--envoy-class` needs the same flag
+on every later `scale`, `evict` and `restart`. On a diffusion checkpoint, `evict`,
+`scale` or `restart` without `--envoy-class` fails with transformers'
+`This model is meant to be used with diffusers not with transformers`.
 
 ### `ndif deploy`
 

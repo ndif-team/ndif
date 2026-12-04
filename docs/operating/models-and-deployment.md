@@ -357,39 +357,30 @@ adapter id surfaces as a normal user-facing `ERROR` with the real message.
 ## Diffusion pipelines
 
 A diffusers pipeline is served through nnsight's `DiffusionModel`. The class is
-part of the model key, so it is named on `ndif deploy` and on every later `scale`,
-`evict` and `restart`:
+part of the model key, so it is named with `--envoy-class` (or `envoy_class:` in a
+models.yaml entry) on `ndif deploy` and on every later `scale`, `evict` and
+`restart`:
 
 ```bash
 ndif deploy stable-diffusion-v1-5/stable-diffusion-v1-5 \
     --envoy-class nnsight.modeling.diffusion.DiffusionModel
 ```
 
-or in models.yaml:
-
-```yaml
-models:
-  - checkpoint: stable-diffusion-v1-5/stable-diffusion-v1-5
-    envoy_class: nnsight.modeling.diffusion.DiffusionModel
-```
-
-The key holds no task. A client's `DiffusionModel(repo, task="image-to-image")`
-sends its task with each request, and the actor builds that task's pipeline from
-the loaded components before running it, so one deployment serves every task.
-
-- **The safety checker is off.** `BaseModelDeployment.load_from_disk` sets the
-  pipeline's `safety_checker` to `None`, so images come back unfiltered. The
-  module stays loaded, because a client's model tree has it.
-- **The size is every component's**, counted from a meta build of the pipeline:
-  denoiser, text encoders, VAE and safety checker. The status shows no config.
-- **Decoding can outgrow the default padding.** The VAE's decode takes memory
-  in proportion to the images in a request: about 0.9 GB per 512 px image for
-  stable-diffusion-v1-5 in bfloat16, which is all of the default padding for
-  that model. Give a pipeline a `padding_bias` for the images per request it
-  serves.
-- **Trusted requests only.** An untrusted one fails with
-  `UntrustedOnDiffusionError` ([Sandbox Execution](../concepts/sandbox-execution.md)
-  says why).
+- The key holds no task: a client sends its `task=` with each request, so one
+  deployment serves every task.
+- **The safety checker is off**, so images come back unfiltered. Its module stays
+  loaded, because a client's model tree has it.
+- **Decoding needs memory above the weights**, in bfloat16 about 0.9 GB per
+  512 px image on stable-diffusion-v1-5 and about 3.6 GB per 1024 px image on
+  stable-diffusion-xl-base-1.0 (7.5 GB for two, 15 GB for four). The default
+  padding leaves 0.9 GB for SD 1.5 and 1.4 GB for SDXL, so SD 1.5 decodes one
+  image and SDXL at its default size none. Give a pipeline a `padding_bias` for
+  the images a request makes.
+- **Serve it in bfloat16**, the default. Under `--dtype float16` the actor's
+  autocast overrides SDXL's float32 VAE decode, and the images come back black.
+- **Trusted requests only.** The sandboxed actor (`SandboxModelActor`) refuses an
+  untrusted request with `UntrustedOnDiffusionError`; on the plain `ModelActor` no
+  request is sandboxed.
 - **One card.** A pipeline that needs more than one is not supported.
 - The server needs `diffusers` 0.40 or later (the `ext` extra).
 
@@ -418,10 +409,9 @@ A client reaches it with
   computes the shortfall first).
 - **`ndif evict --all` sweeps pinned deployments too**, and reads only the HOT
   set.
-- **A deployment made with `--trust-remote-code` or `--envoy-class` is named
-  with it**, on `ndif scale`, `ndif evict` and `ndif restart` alike: the flag is
-  part of the key, and without it those commands mint the key of a different
-  model.
+- **A deployment made with `--trust-remote-code` is named with it**, on
+  `ndif scale`, `ndif evict` and `ndif restart` alike: the flag is part of the
+  key, and without it those commands mint the key of a different model.
 
 ## Related
 

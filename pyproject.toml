@@ -86,7 +86,7 @@ ext = [
     "einops",
     # Image inputs for vision and multimodal models (PIL).
     "pillow",
-    # nnsight's DiffusionModel runtime, which refuses anything older.
+    # nnsight's DiffusionModel runtime.
     "diffusers>=0.40",
     # scipy.stats / scipy.sparse in analysis code.
     "scipy",

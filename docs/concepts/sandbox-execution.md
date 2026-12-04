@@ -45,9 +45,7 @@ bare `just up` never exercises the sandbox unless a request sends
 The model has to be on a GPU, because the two processes share activations as GPU
 memory. An untrusted request to a model that is not on a GPU fails with
 `UntrustedOnCPUError` (`src/ndif/common/errors.py`), raised by
-`SandboxModelDeployment.run_in_runner`. So does one to a diffusion pipeline, with
-`UntrustedOnDiffusionError`: the runner batches a request's invokes with nnsight's
-base `Batcher`, which does not know a denoiser's guidance-doubled batch.
+`SandboxModelDeployment.run_in_runner`.
 
 The sandbox reuses nnsight's own mediator, batching, and cache machinery rather
 than reimplementing it, so activations behave as they do in-process. Backward

@@ -160,7 +160,7 @@ class BaseModelDeployment:
 
         model._module.requires_grad_(False)
 
-        # Unfiltered images. Off on the pipeline, not unloaded: a client's tree has the module.
+        # Off, not unloaded: a client's tree has the module.
         if isinstance(model, DiffusionModel) and hasattr(model.pipeline, "safety_checker"):
             model.pipeline.safety_checker = None
 
