@@ -305,197 +305,102 @@ class BaseModelDeployment:
         Everything else — the timeout/cancel race, metrics, event logs,
         cleanup/restart, and the RUNNING/COMPLETED/ERROR responses — is shared.
         """
-        with bind(replica_id=self.replica_id, **request.identity):
-            # Weights are on CPU (WARM); the queue must treat this like a missing
-            # replica. Raise before the try so it propagates as an eviction rather
-            # than being turned into a user-facing ERROR response.
+        # block_scope encloses format_error: a traceback reads the block's lines.
+        with bind(replica_id=self.replica_id, **request.identity), block_scope():
+            # WARM: raised outside the try, so the queue re-queues it as an eviction.
             if self.cached:
                 raise CachedActorError(f"Model actor {self.model_key} is cached (WARM).")
 
             request.respond(Status.RUNNING, "Your job has started running.")
-
-            # Snapshot per-GPU allocation to attribute this request's own extra memory
-            # footprint after it runs.
             baselines = gpu_baselines(self.gpu_mem_bytes_by_id)
-
-            # Confines this request's source-cache mutations to it; see
-            # nnsight's `block_scope` for what leaks without it. Entered here rather than
-            # wrapping the body so the `finally` below stays the single exit point.
-            # (A no-op for a subclass that deserializes out-of-process.)
-            scope = block_scope()
-            scope.__enter__()
-            url = None
-            # The result itself, when it is going back over the socket rather than
-            # through the object store. Mutually exclusive with `url`.
-            inline: Optional[bytes] = None
-            # Phase timings (ms) for the ExecutionTimeMetric; stay None until measured.
-            exec_ms: Optional[float] = None
-            deserialize_ms: Optional[float] = None
-            upload_ms: Optional[float] = None
+            exec_started = time.time()
+            error = cause = None
+            timings = {}
             try:
-                exec_started = time.time()
-
-                # Apply the request's per-request environment to the host model before
-                # it runs (e.g. swap the PEFT adapter it asked for). Host-side and
-                # before execute, so it covers both the in-process actor and the
-                # sandbox actor (whose runner drives this same self.model); execute()
-                # recomputes the persistent objects afterward, so a swapped module tree
-                # is reflected. Off the event loop, since a first-time adapter load can
-                # block on I/O. Inside the try so a failure (e.g. an unloadable adapter)
-                # surfaces to the user as an ERROR with the exact message via
-                # format_error, rather than the queue's generic submission error.
-                await asyncio.to_thread(self.model._remoteable_set_env, request.env)
-
-                # Run the block on a thread of its own (why: run_on_own_thread), raced
-                # against the timeout and the cancel signal. execute() returns
-                # (result_blob, deserialize_ms).
-                job = run_on_own_thread(
-                    lambda: self.execute(request), name=f"execute-{request.id}"
-                )
-                kill = asyncio.create_task(self.kill_switch.wait())
-                with self.execution_scope(request):
-                    done, pending = await asyncio.wait(
-                        {job, kill},
-                        timeout=self.execution_timeout,
-                        return_when=asyncio.FIRST_COMPLETED,
+                try:
+                    # Off the loop: a first adapter load can block on I/O.
+                    await asyncio.to_thread(self.model._remoteable_set_env, request.env)
+                    job = run_on_own_thread(
+                        lambda: self.execute(request), name=f"execute-{request.id}"
                     )
-                for task in pending:
-                    task.cancel()
-
-                if job in done:
-                    data, deserialize_ms = job.result()  # re-raises the block's error
-                    exec_ms = elapsed_ms(exec_started)
-                elif kill in done:
-                    self.interrupt()
-                    if self.kill_reason == KILL_REASON_PREEMPTED:
-                        # The replica is being parked (HOT->WARM) out from under a
-                        # request that was running fine. Fail it the way a *removed*
-                        # actor fails — raise so the queue's EVICTED_ERRORS path puts
-                        # it back at the front of the line and re-provisions — rather
-                        # than erroring a user who did nothing wrong and whose work is
-                        # still runnable.
-                        #
-                        # Parking used to be the harsher of the two eviction outcomes
-                        # precisely because it was the tidier one for the cluster: it
-                        # keeps the weights in CPU RAM for a fast restore, and killed
-                        # the request as a side effect.
-                        self.report("preempted", elapsed_ms(exec_started))
-                        raise CachedActorError(
-                            f"Model actor {self.model_key} was cached (WARM) "
-                            "mid-execution."
+                    kill = asyncio.create_task(self.kill_switch.wait())
+                    with self.execution_scope(request):
+                        done, pending = await asyncio.wait(
+                            {job, kill},
+                            timeout=self.execution_timeout,
+                            return_when=asyncio.FIRST_COMPLETED,
                         )
-                    # Any other cancellation is deliberate: somebody wants this
-                    # request stopped. Terminal, and never re-queued — a re-queue
-                    # goes to the front of the line, so retrying a request that was
-                    # cancelled on purpose would re-run it indefinitely.
-                    request.respond(
-                        Status.ERROR,
-                        "Your job was cancelled or preempted by the server.",
-                        meta=request_meta(
-                            gpu_peaks(baselines),
-                            self.gpu_mem_bytes_by_id,
-                            elapsed_ms(exec_started),
-                        ),
-                    )
-                    self.report("cancelled", elapsed_ms(exec_started))
-                    return
-                else:
-                    self.interrupt()
-                    request.respond(
-                        Status.ERROR,
-                        f"Your job exceeded the execution timeout of "
-                        f"{self.execution_timeout}s.",
-                        meta=request_meta(
-                            gpu_peaks(baselines),
-                            self.gpu_mem_bytes_by_id,
-                            elapsed_ms(exec_started),
-                        ),
-                    )
-                    self.report("timeout", elapsed_ms(exec_started))
-                    return
+                    for task in pending:
+                        task.cancel()
 
-                # Attribute this request's extra GPU footprint (peak - baseline).
-                per_device = gpu_peaks(baselines)
-                if per_device:
-                    GPUMemMetric.update(per_device=per_device)
+                    if job in done:
+                        data, deserialize_ms = job.result()  # raises the block's error
+                        exec_ms = elapsed_ms(exec_started)
+                        per_device = gpu_peaks(baselines)
+                        if per_device:
+                            GPUMemMetric.update(per_device=per_device)
+                        upload_started = time.time()
+                        blob = await asyncio.to_thread(
+                            self.prepare_result, request, data
+                        )
+                        # The future holds the result too; drop both before the upload.
+                        data = job = done = None
+                        pickled = bool(request.session_id) and (
+                            len(blob) <= ObjectStoreProvider.max_socket_result_bytes
+                        )
+                        result = blob if pickled else await asyncio.to_thread(
+                            self.upload_bytes, request, blob
+                        )
+                        timings = {
+                            "deserialize_ms": deserialize_ms,
+                            "upload_ms": elapsed_ms(upload_started),
+                        }
+                        status = "completed"
+                    else:
+                        self.interrupt()
+                        if kill not in done:
+                            status = "timeout"
+                            message = (
+                                "Your job exceeded the execution timeout of "
+                                f"{self.execution_timeout}s."
+                            )
+                        elif self.kill_reason == KILL_REASON_PREEMPTED:
+                            status = "preempted"
+                        else:
+                            status = "cancelled"
+                            message = (
+                                "Your job was cancelled or preempted by the server."
+                            )
+                except Exception as exception:
+                    if self.cached:
+                        # The block failed on weights to_cache moved to CPU under it.
+                        status, cause = "preempted", exception
+                    else:
+                        status, error = "error", exception
+                        message = self.format_error(exception)
 
-                upload_started = time.time()
-                # Hand the result straight back on the COMPLETED response when it is
-                # small enough (and there is a socket to hand it to). A non-blocking
-                # request has no live channel, so it always goes to the object store.
-                blob = await asyncio.to_thread(self.prepare_result, request, data)
-                # Drop the uncompressed result before the upload; the future holds it too.
-                data = job = done = None
-                if (
-                    request.session_id
-                    and len(blob) <= ObjectStoreProvider.max_socket_result_bytes
-                ):
-                    inline = blob
-                else:
-                    url = await asyncio.to_thread(self.upload_bytes, request, blob)
-                upload_ms = elapsed_ms(upload_started)
-            except CachedActorError:
-                # Eviction, not a failure of the request. Propagate so the queue
-                # re-queues it; turning this into a user-facing ERROR is exactly the
-                # bug above. The finally below still restores state and cleans up.
-                raise
-            except Exception as exception:
-                if self.cached:
-                    # to_cache moved the weights to CPU under this request, and the
-                    # forward failed on them before the preempting cancel reached
-                    # it. The request did nothing wrong: re-queue it, as above.
-                    self.report("preempted", elapsed_ms(exec_started))
+                if status != "completed":
+                    exec_ms, per_device = elapsed_ms(exec_started), gpu_peaks(baselines)
+                meta = request_meta(per_device, self.gpu_mem_bytes_by_id, exec_ms, error)
+                if status == "completed":
+                    request.respond(
+                        Status.COMPLETED, "Your job has been completed.",
+                        data=result, pickled=pickled, meta=meta,
+                    )
+                elif status != "preempted":
+                    request.respond(Status.ERROR, message, meta=meta)
+                self.report(status, exec_ms, exception=error, **timings)
+                if status == "preempted":
                     raise CachedActorError(
                         f"Model actor {self.model_key} was cached (WARM) mid-execution."
-                    ) from exception
-                message = self.format_error(exception)
-                request.respond(
-                    Status.ERROR,
-                    message,
-                    meta=request_meta(
-                        gpu_peaks(baselines),
-                        self.gpu_mem_bytes_by_id,
-                        elapsed_ms(exec_started),
-                        exception,
-                    ),
-                )
-                self.report(
-                    "error",
-                    elapsed_ms(exec_started),
-                    exception=exception,
-                )
-                return
+                    ) from cause
             finally:
-                # Undo this request's linecache + nnsight SOURCES/BLOCKS mutations so
-                # nothing it registered outlives it, then reclaim per-request state — or
-                # restart on a fatal, CUDA-context-corrupting error.
-                scope.__exit__(None, None, None)
-                # A failed block's exception lives on in `job` (and `done`), and its
-                # traceback holds the block's frames and their tensors. Drop them, or
-                # cleanup cannot collect them and the next request starts with that
-                # memory still allocated.
-                job = done = pending = None
+                # A failed block's traceback holds its tensors: drop it before cleanup.
+                job = done = pending = error = cause = None
                 try:
                     self.cleanup()
                 except torch.AcceleratorError:
                     self.restart()
-
-            # A pickled response carries the bytes themselves; a JSON one carries a
-            # url to fetch them from. `pickled` is what tells /subscribe to forward
-            # this as a binary frame.
-            request.respond(
-                Status.COMPLETED,
-                "Your job has been completed.",
-                data=inline if inline is not None else url,
-                pickled=inline is not None,
-                meta=request_meta(per_device, self.gpu_mem_bytes_by_id, exec_ms),
-            )
-            self.report(
-                "completed",
-                exec_ms,
-                deserialize_ms=deserialize_ms,
-                upload_ms=upload_ms,
-            )
 
     def execute(self, request: "BackendRequestModel") -> "tuple[bytes, float]":
         """Worker-thread body: deserialize, run the block, torch.save the result.
@@ -606,32 +511,21 @@ class BaseModelDeployment:
     ) -> None:
         """Emit the per-request event log (for non-completed statuses) and the
         execution-time metric."""
-        if status == "cancelled":
+        if status != "completed":
+            # Runbooks grep these messages.
+            message, level = {
+                "cancelled": ("model execution cancelled", logging.WARNING),
+                "preempted": ("model execution preempted; requeued", logging.WARNING),
+                "timeout": ("model execution timed out", logging.WARNING),
+                "error": ("model execution errored", logging.ERROR),
+            }[status]
             event(
-                logger, "model execution cancelled", level=logging.WARNING,
-                stage="running", error_type="cancelled", exec_ms=exec_ms,
-            )
-        elif status == "preempted":
-            # Not a failure: the replica was parked mid-execution and the queue
-            # is re-running this request. Logged so the re-run is visible as one
-            # request that took two attempts rather than as a mystery latency
-            # spike, and so preemption rate is greppable.
-            event(
-                logger, "model execution preempted; requeued", level=logging.WARNING,
-                stage="running", error_type="preempted", exec_ms=exec_ms,
-            )
-        elif status == "timeout":
-            event(
-                logger, "model execution timed out", level=logging.WARNING,
-                stage="running", error_type="timeout",
-                execution_timeout=self.execution_timeout, exec_ms=exec_ms,
-            )
-        elif status == "error":
-            event(
-                logger, "model execution errored", level=logging.ERROR,
-                exc_info=exception is not None,
+                logger, message, level=level, exc_info=exception,
                 stage="running",
-                error_type=self.error_name(exception) if exception else "error",
+                error_type=self.error_name(exception) if exception else status,
+                execution_timeout=(
+                    self.execution_timeout if status == "timeout" else None
+                ),
                 exec_ms=exec_ms,
             )
         ExecutionTimeMetric.update(
