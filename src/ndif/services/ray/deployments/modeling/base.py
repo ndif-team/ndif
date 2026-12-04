@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 import traceback
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 import ray
 import torch
@@ -80,6 +80,15 @@ class BaseModelDeployment:
     #: down. Read off the class, before any replica exists, because the decision
     #: is made while choosing what to evict.
     CACHEABLE: bool = True
+
+    #: Added to the ``runtime_env`` the controller creates the actor with.
+    RUNTIME_ENV: Dict[str, Any] = {}
+
+    #: Confines what building a request's block registers to that request.
+    block_scope = staticmethod(block_scope)
+
+    #: Reads a request's payload into a tracer.
+    deserialize = staticmethod(BackendRequestModel.deserialize)
 
     def __init__(
         self,
@@ -238,7 +247,7 @@ class BaseModelDeployment:
         cleanup/restart, and the RUNNING/COMPLETED/ERROR responses — is shared.
         """
         # block_scope encloses format_error: a traceback reads the block's lines.
-        with bind(replica_id=self.replica_id, **request.identity), block_scope():
+        with bind(replica_id=self.replica_id, **request.identity), self.block_scope():
             # WARM: raised outside the try, so the queue re-queues it as an eviction.
             if self.cached:
                 raise CachedActorError(f"Model actor {self.model_key} is cached (WARM).")
@@ -347,7 +356,7 @@ class BaseModelDeployment:
             self.model,
             request.payload,
             request.compress,
-            deserialize=BackendRequestModel.deserialize,
+            deserialize=self.deserialize,
         )
         self.commit()
         saved = execute_traced_block(tracer, self.dtype)

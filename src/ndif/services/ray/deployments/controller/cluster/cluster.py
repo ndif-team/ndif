@@ -189,6 +189,16 @@ class Cluster:
         # Evaluate sizes; record evaluator failures as per-model errors.
         evaluated_configs = []
         for model_key, config in configs.items():
+            # The default actor cannot load a vLLM key, and placing one for it
+            # would evict other models first.
+            if config.actor_class is None and model_key.startswith(
+                "nnsight.modeling.vllm."
+            ):
+                response.results.setdefault(model_key, ModelDeployResult()).error = (
+                    "It is served by vLLM, and a vLLM deployment is made by an "
+                    "operator of this NDIF server."
+                )
+                continue
             size_in_bytes = self.evaluator(
                 model_key,
                 padding_factor=config.padding_factor,

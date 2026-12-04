@@ -216,7 +216,10 @@ class Deployment:
                 resources={f"node:{node_name}": 0.01},
                 namespace="NDIF",
                 lifetime="detached",
-                runtime_env={"env_vars": env_vars},
+                runtime_env={
+                    "env_vars": env_vars,
+                    **getattr(actor_class, "RUNTIME_ENV", {}),
+                },
             ).remote(**deployment_args.model_dump())
 
         except Exception:
