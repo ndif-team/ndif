@@ -38,6 +38,7 @@ def test_a_broken_cuda_context_restarts_the_replica(monkeypatch):
     actor.model = SimpleNamespace(
         _remoteable_set_env=lambda env: None,
         interleaver=SimpleNamespace(cancel=lambda: None),
+        _module=torch.nn.Module(),
     )
     actor.execute = fail
     restarts = []
@@ -62,6 +63,7 @@ def test_a_block_that_fails_on_parked_weights_is_requeued():
     actor.model = SimpleNamespace(
         _remoteable_set_env=lambda env: None,
         interleaver=SimpleNamespace(cancel=lambda: None),
+        _module=torch.nn.Module(),
     )
     actor.execute = fail
     statuses = []

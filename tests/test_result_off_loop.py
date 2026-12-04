@@ -11,6 +11,7 @@ import pytest
 pytest.importorskip("ray", reason="the model actor is a Ray actor")
 pytest.importorskip("nnsight", reason="the model actor wraps an nnsight model")
 
+import torch
 from nnsight.schema.response import Status
 
 from ndif.services.ray.deployments.modeling.base import BaseModelDeployment
@@ -26,6 +27,7 @@ def test_a_cancel_is_served_while_the_result_is_on_its_way(step):
     actor.model = SimpleNamespace(
         _remoteable_set_env=lambda env: None,
         interleaver=SimpleNamespace(cancel=lambda: None),
+        _module=torch.nn.Module(),
     )
     statuses = []
     # No session, so the result goes to the object store.

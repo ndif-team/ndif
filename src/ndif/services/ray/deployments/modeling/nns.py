@@ -10,6 +10,7 @@ import time
 
 import torch
 
+from nnsight.intervention.source import STATE
 from nnsight.tracing.tracer import _saves, dec, inc
 
 from .....common.telemetry import elapsed_ms
@@ -73,3 +74,10 @@ def execute_traced_block(tracer, dtype):
 
     return saved
 
+
+def clear_sources(model):
+    """Put back the forward of every module a block's ``.source`` instrumented."""
+    for module in model._module.modules():
+        state = module.__dict__.get(STATE)
+        if state is not None and state.sourced:
+            state.body, state.sourced = state.original, False

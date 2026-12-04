@@ -304,7 +304,8 @@ block's future and its error: a failed block's exception lives on in them, and t
 so do the block's frames and every tensor they hold, which cleanup's collection
 could not otherwise reach. Then
 `BaseModelDeployment.cleanup`: clear the kill switch and `kill_reason`, drop
-`execution_ident`, `model.interleaver.cancel()`, `synchronize` on **every** card in
+`execution_ident`, `model.interleaver.cancel()`, put back the forward of every module
+the block's `.source` instrumented (`nns.clear_sources`), `synchronize` on **every** card in
 `gpu_mem_bytes_by_id`, then `gc.collect` + `empty_cache`. Every card, because a block
 that fails while the model is on a later card leaves that card's kernels queued, and
 freeing their memory under them is an illegal memory access that fails the next

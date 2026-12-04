@@ -71,7 +71,7 @@ def describe(compiled) -> dict:
 
 @control(Source)
 def source(driver, proxy, request):
-    """Source-instrument the module at ``request.path`` (permanent, idempotent)
+    """Source-instrument the module at ``request.path`` (idempotent)
     and describe it for the runner — the runner's IPCSource asks for this
     because instrumenting its own copy would instrument nothing: the forward
     runs here. ``None`` when the ``forward`` can't be sourced, so the runner

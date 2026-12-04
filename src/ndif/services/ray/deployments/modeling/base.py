@@ -38,7 +38,7 @@ from .....common.providers.ray import CachedActorError
 from .....common.schema.request import BackendRequestModel
 from .....common.telemetry import bind, elapsed_ms, event
 from .....common.types import MODEL_KEY, REPLICA_ID
-from .nns import execute_traced_block, prepare_traced_block
+from .nns import clear_sources, execute_traced_block, prepare_traced_block
 from .util import (
     LogStream,
     build_max_memory,
@@ -451,6 +451,7 @@ class BaseModelDeployment:
         self.kill_reason = None
         self.execution_ident = None
         self.model.interleaver.cancel()
+        clear_sources(self.model)
 
         # Every card, not just the current one: a block that fails while a later
         # card still has kernels queued would otherwise have their memory freed
