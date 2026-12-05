@@ -70,8 +70,8 @@ class Reply:
     worker may have moved its own since its last model park (a ``tracer.iter``
     step), so the runner leaves the worker's pin as it is (#296).
 
-    It also answers a `Backward` sent outside a trace, where there is no worker
-    and ``worker`` is None.
+    It also answers a `Call`, a `Devices` or a `Backward` sent between two
+    traces, where there is no worker and ``worker`` is None.
     """
 
     worker: Optional[int]
@@ -224,7 +224,11 @@ class Source(Control):
 
 @dataclass
 class Call(Control):
-    """Run the module at ``path`` on these arguments; the reply is its output (#295)."""
+    """Run the module at ``path`` on these arguments; the reply is its output (#295).
+
+    Sent as a park from inside a trace, and as a message of its own between
+    traces, where the host answers with a `Reply`.
+    """
 
     path: str
     hook: bool
