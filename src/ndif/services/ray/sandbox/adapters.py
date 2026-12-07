@@ -30,7 +30,7 @@ from nnsight.intervention.tracer import InterleavingTracer
 from nnsight.tracing.tracer import WithBlockNotFoundError, push_result
 
 from .autograd import RunnerGraph
-from .messages import Backward, Call, Devices, Interleave, Observe, Reply, Source
+from .messages import Backward, Call, Devices, Interleave, Observe, Source
 from .meta import PERSISTENT_OBJECTS
 
 #: The gradient graph of the request this process is running (`serve`).
@@ -135,16 +135,8 @@ class IPCEnvoy(Envoy):
         answers with its output. ``hook`` goes to the host's ``Envoy.__call__``
         and means what it does there: False runs the module with the trace
         stood down, True lets the trace watch the call.
-
-        Inside a trace the request is a park, like any other the host answers.
-        Between two traces of a session there is no worker to park, and it is a
-        message of its own.
         """
-        request = Call(self.path, hook, args, kwargs)
-        if self.interleaver.interleaving:
-            return getcurrent().parent.switch(request)
-        (answer,) = self.interleaver.link.request(request, Reply).args
-        return answer
+        return self.interleaver.ask(Call(self.path, hook, args, kwargs))
 
 
 class IPCSource:
@@ -219,11 +211,7 @@ def ipc_devices(self: Envoy) -> tuple:
     of it, and nnsight's own for a module the block made."""
     if PERSISTENT_OBJECTS.get(f"Module:{self.path}") is not self._module:
         return _original_device(self), _original_devices(self)
-    request = Devices(self.path)
-    if self.interleaver.interleaving:
-        return getcurrent().parent.switch(request)
-    (answer,) = self.interleaver.link.request(request, Reply).args
-    return answer
+    return self.interleaver.ask(Devices(self.path))
 
 
 def ipc_recursive_source(self: SourceEnvoy) -> IPCSource:
@@ -249,15 +237,12 @@ def ipc_recursive_source(self: SourceEnvoy) -> IPCSource:
     base property uses (cleared on interleaver entry), so a later access this
     run — a ``tracer.iter`` step — doesn't park on an op that already fired.
     """
-    try:
-        mediator = Mediator.current(f"{self.path}.source")
-    except ValueError:
-        # Outside a worker there is no trace to resolve the callable from; the
-        # base property's wording, for parity with the trusted path.
+    interleaver = self.envoy.interleaver
+    if not interleaver.interleaving:
+        # The base property's check and wording.
         raise SourceNotAvailable(
             "recursive `.source` is only available inside a trace"
-        ) from None
-    interleaver = mediator.interleaver
+        )
     if interleaver.sourced.get(self.path) is None:
         getcurrent().parent.switch(Source(self.path))
         described = Mediator.value(f"{self.path}.fn")
@@ -385,25 +370,18 @@ def run_backward(
     one backward from those tensors, calling back for the gradients of anything
     the block gave the model, and drives ``block`` if there is one. It answers
     with what its leaves collected, which is added to the runner's.
-
-    Inside a trace the request is a park, like any other the host answers.
-    Between two traces of a session there is no worker to park, and it is a
-    message of its own.
     """
     if create_graph or inputs is not None:
         raise NotImplementedError(
             "`create_graph` and `inputs` are not supported on the untrusted path."
         )
-    try:
-        worker = Mediator.current("backward()")
-    except ValueError:
-        worker = None
-    if block is not None and worker is None:
+    graph = GRAPH
+    interleaver = graph.link.interleaver
+    if block is not None and not interleaver.interleaving:
         raise NotImplementedError(
             "`with loss.backward():` outside a trace is not supported on the "
             "untrusted path."
         )
-    graph = GRAPH
     if graph.running:
         raise NotImplementedError(
             "On the untrusted path, a backward cannot start inside a "
@@ -419,18 +397,13 @@ def run_backward(
     graph.running = True
     try:
         if block is not None:
-            interleaver = worker.interleaver
             index = len(interleaver.mediators)
             interleaver.mediators.append(block)
             torch.Tensor.grad = grad_property()
             # To its first park, which rides in the request.
             block.start(interleaver)
             first = block.pending
-        request = Backward(reached, retain_graph, index, first)
-        if worker is not None:
-            answer = getcurrent().parent.switch(request)
-        else:
-            (answer,) = graph.link.request(request, Reply).args
+        answer = interleaver.ask(Backward(reached, retain_graph, index, first))
         if isinstance(answer, Exception):
             raise answer
         graph.restore(answer)

@@ -192,9 +192,9 @@ kind of request is a class in `messages.py`, a handler registered with `@control
 and the park in the runner.
 
 Between two traces of a session the block runs with no worker to park. `Call`,
-`Devices` and `Backward` are then sent as messages of their own, and
-`SandboxDriver.pump` answers each with a `Reply`, calling the same handler with
-no proxy.
+`Devices` and `Backward` are then sent as messages of their own
+(`IPCInterleaver.ask` picks between the two), and `SandboxDriver.pump` answers
+each with a `Reply`, calling the same handler with no proxy.
 
 ## Lifecycle
 

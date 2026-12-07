@@ -21,6 +21,7 @@ A read hands the worker the host's own memory (``wire.py``), so an in-place edit
 
 import warnings
 
+from greenlet import getcurrent
 from nnsight.intervention.cache import Cache
 from nnsight.intervention.envoy import Envoy
 from nnsight.intervention.interleaver import (
@@ -44,6 +45,7 @@ class IPCInterleaver(Interleaver):
     def __init__(self, link) -> None:
         super().__init__()
         self.link = link
+        link.interleaver = self
         # tracer.cache() caches, by id — the host observes on our behalf and ships
         # each kept value back as a CacheHit for us to record here.
         self.caches: dict[int, Cache] = {}
@@ -52,6 +54,18 @@ class IPCInterleaver(Interleaver):
         # This process only has meta modules — the forward runs on the host, so
         # hooking here would fire on nothing.
         pass
+
+    def ask(self, request):
+        """Send the host a control request and return its answer.
+
+        Inside a trace the request is a park, like any other the host answers.
+        Between two traces of a session there is no worker to park, and it is a
+        message of its own.
+        """
+        if self.interleaving:
+            return getcurrent().parent.switch(request)
+        (answer,) = self.link.request(request, Reply).args
+        return answer
 
     def pump(self):
         """Drive the workers from the host until the run ends.
