@@ -21,6 +21,7 @@ import zstandard
 from pydantic import BaseModel
 from transformers.integrations.accelerate import _get_device_map
 
+from nnsight.modeling.diffusion import DiffusionModel
 from nnsight.modeling.huggingface import HuggingFaceModel
 from nnsight.schema.response import Status
 from nnsight.tracing.globals import block_scope
@@ -205,10 +206,14 @@ class BaseModelDeployment:
 
         module = self.model._module
 
-        device_map = _get_device_map(module, "balanced", max_memory, None)
-        redispatch(module, device_map)
-        # pipe() puts its inputs on the pipeline's device.
-        self.model.pipeline.device = torch.device("cuda", min(self.gpu_mem_bytes_by_id))
+        if isinstance(self.model, DiffusionModel):
+            # Served on one card; a diffusers pipeline reads its device off its components.
+            module.to(torch.device("cuda", min(self.gpu_mem_bytes_by_id)))
+        else:
+            device_map = _get_device_map(module, "balanced", max_memory, None)
+            redispatch(module, device_map)
+            # pipe() puts its inputs on the pipeline's device.
+            self.model.pipeline.device = torch.device("cuda", min(self.gpu_mem_bytes_by_id))
 
         torch.cuda.synchronize()
         gc.collect()

@@ -21,7 +21,6 @@ from typing import Any, Callable, Optional
 
 import torch
 
-from nnsight.intervention.batching import Batcher
 from nnsight.intervention.interleaver import EarlyStopException, Event, Mediator
 from nnsight.util import apply
 
@@ -360,14 +359,14 @@ class SandboxDriver:
         ``Envoy.interleave``. Trace-level kwargs (e.g. ``max_new_tokens``) win over
         the assembled ones. The batcher's ``total`` + the proxies' batch groups are
         what let ``handle`` narrow/widen per invoke."""
-        batcher = Batcher(self.model)
+        batcher = self.model._batcher_class(self.model)
         for inputs, invoke_kwargs in invokes:
             batcher.add(*inputs, **invoke_kwargs)
-        args, assembled = batcher.assemble(fn)
+        batcher.add(**kwargs)
         # The batcher and tokenizer run *here*, so these tensors are made on
         # this host and never crossed the socket. Nothing else would put them on
         # the model's card.
-        args, kwargs = self._to_device((args, {**assembled, **kwargs}))
+        args, kwargs = self._to_device(batcher.assemble(fn))
         return batcher, args, kwargs
 
     def interleave(self, link, message) -> None:

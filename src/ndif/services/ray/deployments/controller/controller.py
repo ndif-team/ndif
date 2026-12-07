@@ -641,7 +641,7 @@ class _ControllerActor:
                     "execution_timeout_seconds": deployment.execution_timeout_seconds,
                     "model_key": deployment.model_key,
                     "replica_id": deployment.replica_id,
-                    "repo_id": getattr(entry.config, "_name_or_path", None),
+                    "repo_id": key_field(deployment.model_key, "repo_id"),
                     "task": key_field(deployment.model_key, "task"),
                     "trust_remote_code": bool(key_field(deployment.model_key, "trust_remote_code")),
                     "revision": entry.revision,
@@ -669,7 +669,7 @@ class _ControllerActor:
                         ),
                     }
 
-                existing_repo_ids.add(getattr(entry.config, "_name_or_path", None))
+                existing_repo_ids.add(key_field(deployment.model_key, "repo_id"))
 
             for _, _, cached_deployment in node.iter_cache():
                 application_name = cached_deployment.name
@@ -682,7 +682,7 @@ class _ControllerActor:
                     "deployment_level": DeploymentLevel.WARM.name,
                     "model_key": cached_deployment.model_key,
                     "replica_id": cached_deployment.replica_id,
-                    "repo_id": getattr(entry.config, "_name_or_path", None),
+                    "repo_id": key_field(cached_deployment.model_key, "repo_id"),
                     "task": key_field(cached_deployment.model_key, "task"),
                     "trust_remote_code": bool(key_field(cached_deployment.model_key, "trust_remote_code")),
                     "revision": entry.revision,
@@ -694,7 +694,7 @@ class _ControllerActor:
                     "n_params": entry.n_params,
                 }
 
-                existing_repo_ids.add(getattr(entry.config, "_name_or_path", None))
+                existing_repo_ids.add(key_field(cached_deployment.model_key, "repo_id"))
 
         for repo_id in get_downloaded_models():
             if repo_id not in existing_repo_ids:

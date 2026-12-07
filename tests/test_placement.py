@@ -955,8 +955,8 @@ class TestFileEntriesSeeTheCliFlags:
         # `load_model_config`, the command must pass it — otherwise the flag is
         # accepted and dropped for `-f` deploys.
         #
-        # Not "every default is passed": `execution_timeout_seconds` and
-        # `envoy_class` are settable in the file only, and have no flag.
+        # Not "every default is passed": `execution_timeout_seconds` is
+        # settable in the file only, and has no flag.
         import inspect
 
         from ndif.cli.commands import deploy as command
