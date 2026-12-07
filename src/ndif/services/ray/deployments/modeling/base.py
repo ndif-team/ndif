@@ -160,10 +160,6 @@ class BaseModelDeployment:
 
         model._module.requires_grad_(False)
 
-        # Off, not unloaded: a client's tree has the module.
-        if isinstance(model, DiffusionModel) and hasattr(model.pipeline, "safety_checker"):
-            model.pipeline.safety_checker = None
-
         verify_device_placement(model, self.gpu_mem_bytes_by_id.keys())
 
         logger.info(

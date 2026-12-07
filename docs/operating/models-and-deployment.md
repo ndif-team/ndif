@@ -365,7 +365,6 @@ ndif deploy stable-diffusion-v1-5/stable-diffusion-v1-5 \
 
 - The key holds no task: a client sends its `task=` with each request, so one
   deployment serves every task.
-- The safety checker is off, so images come back unfiltered.
 - A pipeline is placed on one card.
 - Decoding needs memory above the weights, about 3.6 GB per 1024 px image on
   stable-diffusion-xl-base-1.0, so give a pipeline a `padding_bias`.

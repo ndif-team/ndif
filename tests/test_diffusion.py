@@ -1,7 +1,7 @@
 """Serving a diffusers pipeline wrapped in nnsight's ``DiffusionModel``.
 
-The load, restore and sandbox cases need a CUDA device and the tiny pipeline
-in the Hugging Face cache. No server.
+The restore and sandbox cases need a CUDA device and the tiny pipeline in the
+Hugging Face cache. No server.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ pytest.importorskip(
 pytest.importorskip("diffusers")
 
 from click.testing import CliRunner
-from nnsight.modeling.huggingface import HuggingFaceModel
 
 from ndif.services.ray.deployments.modeling.base import BaseModelDeployment
 
@@ -41,23 +40,6 @@ def run(model):
     with model.trace("a photo of a cat", seed=0):
         sample = model.unet.output[0].save()
     return sample
-
-
-@needs_cuda
-def test_a_loaded_pipeline_has_its_safety_checker_off(monkeypatch):
-    from diffusers.pipelines.stable_diffusion.safety_checker import StableDiffusionSafetyChecker
-    from transformers import CLIPConfig
-
-    # The tiny repo ships none.
-    tiny = {"hidden_size": 32, "intermediate_size": 37, "num_attention_heads": 4, "num_hidden_layers": 2}
-    checker = StableDiffusionSafetyChecker(CLIPConfig(text_config=tiny, vision_config=tiny, projection_dim=32))
-    load = HuggingFaceModel.from_model_key
-    monkeypatch.setattr(HuggingFaceModel, "from_model_key", lambda key, **kwargs: load(key, safety_checker=checker, **kwargs))
-
-    model = actor().load_from_disk()
-
-    assert model.pipeline.safety_checker is None
-    assert model._module.safety_checker is checker
 
 
 @needs_cuda
