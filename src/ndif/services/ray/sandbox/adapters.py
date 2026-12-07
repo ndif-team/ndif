@@ -141,12 +141,10 @@ class IPCEnvoy(Envoy):
         message of its own.
         """
         request = Call(self.path, hook, args, kwargs)
-        try:
-            Mediator.current("a module call")
-        except ValueError:
-            (answer,) = self.interleaver.link.request(request, Reply).args
-            return answer
-        return getcurrent().parent.switch(request)
+        if self.interleaver.interleaving:
+            return getcurrent().parent.switch(request)
+        (answer,) = self.interleaver.link.request(request, Reply).args
+        return answer
 
 
 class IPCSource:
@@ -222,12 +220,10 @@ def ipc_devices(self: Envoy) -> tuple:
     if PERSISTENT_OBJECTS.get(f"Module:{self.path}") is not self._module:
         return _original_device(self), _original_devices(self)
     request = Devices(self.path)
-    try:
-        Mediator.current(".device")
-    except ValueError:
-        (answer,) = self.interleaver.link.request(request, Reply).args
-        return answer
-    return getcurrent().parent.switch(request)
+    if self.interleaver.interleaving:
+        return getcurrent().parent.switch(request)
+    (answer,) = self.interleaver.link.request(request, Reply).args
+    return answer
 
 
 def ipc_recursive_source(self: SourceEnvoy) -> IPCSource:
@@ -261,8 +257,6 @@ def ipc_recursive_source(self: SourceEnvoy) -> IPCSource:
         raise SourceNotAvailable(
             "recursive `.source` is only available inside a trace"
         ) from None
-    # The *entered* interleaver — the run's — not `self.envoy.interleaver`, the
-    # unpickling copy.
     interleaver = mediator.interleaver
     if interleaver.sourced.get(self.path) is None:
         getcurrent().parent.switch(Source(self.path))

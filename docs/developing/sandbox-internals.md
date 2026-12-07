@@ -335,8 +335,8 @@ and shipped as text with the terminal exception's class name.
 ### Persistent ids and the meta model
 
 `IPCCloudUnpickler.persistent_load` (`src/ndif/services/ray/sandbox/meta.py`)
-resolves the payload's persistent ids in three steps: `"Interleaver"` becomes an
-`IPCInterleaver` bound to this request's link
+resolves the payload's persistent ids in three steps: `"Interleaver"` becomes the
+request's one `IPCInterleaver`, bound to its link and shared by every envoy
 (checked first, so the meta model's own interleaver can't shadow it); anything in
 `PERSISTENT_OBJECTS` (`Module:<path>`, `Tokenizer`, `Pipeline`, …) resolves to the
 runner's **meta** object, which lets a block call `model.tokenizer(...)` without a
