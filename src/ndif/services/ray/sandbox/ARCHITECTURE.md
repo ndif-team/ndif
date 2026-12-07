@@ -107,7 +107,8 @@ across a process boundary.
 3. **Runner executes.** The runner's `handle` receives the `Payload` and calls
    `execute.run`, which:
    - Deserializes the tracer with `IPCCloudUnpickler`. Persistent ids resolve
-     specially here: the **interleaver** → an `IPCInterleaver` bound to this link;
+     specially here: the **interleaver** → one `IPCInterleaver` bound to this link,
+     shared by every envoy;
      the **model, its modules and its tokenizer** → the runner's own *meta* build
      (structure, no weights), registered by `load_meta_model` at startup and
      re-registered per request by `set_env` when the request's env reshapes the
@@ -448,6 +449,12 @@ an earlier trace, and one that would have to go through an earlier trace's
 **edit** is refused (`autograd.STALE`). A backward between two traces of a
 session is the same request, sent as a message of its own.
 
+A tensor the block gives a module between two traces crosses with its graph
+too, and nothing releases that until the next trace ends. So a backward through
+such a call works until then and is refused (`autograd.STALE`) after, and a loop
+of calls on tensors that require grad, with no trace in it, holds one argument
+per call in the runner for as long as it runs.
+
 **Lifetime.** The boundary on a read holds the read's memory, so the host keeps
 its tensor for as long as a gradient can still arrive there, which can be long
 after the block dropped its own handle.
@@ -535,6 +542,10 @@ what it carries in its docstring. In brief:
 - **host → runner:** `Payload`, `Resume`, `Reply`, `Throw`, `CacheHit`, `Done`, `GradRequest`
 - **runner → host:** `Interleave`, `Park`, `Stop`, `Print`, `End`, `Failed`, `GradReply`
 - **control requests, carried by a `Park`:** `Source`, `Call`, `Devices`, `Observe`, `Backward`
+
+Between two traces of a session there is no worker to park. `Call`, `Devices`
+and `Backward` are then messages of their own, which `SandboxDriver.pump`
+answers with a `Reply`.
 
 Every message travels in an envelope with two more things: the ids of the
 other end's tensors that the sender has dropped, and the tensors whose graph

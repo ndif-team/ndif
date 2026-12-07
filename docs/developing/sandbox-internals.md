@@ -182,6 +182,7 @@ A control request asks the host for something only it can do. It is a subclass o
 |---|---|---|
 | `Source` | `ipc_module_source`, `ipc_recursive_source` | `source` |
 | `Call` | `IPCEnvoy.__call__` | `call` |
+| `Devices` | `ipc_devices` | `devices` |
 | `Observe` | `ipc_cache` | `observe`, which attaches a `ShippingCache` |
 | `Backward` | `adapters.run_backward` | `backward` |
 
@@ -189,6 +190,11 @@ A control request asks the host for something only it can do. It is a subclass o
 answers until the worker parks on a location, so `handle` never sees one. A new
 kind of request is a class in `messages.py`, a handler registered with `@control`,
 and the park in the runner.
+
+Between two traces of a session the block runs with no worker to park. `Call`,
+`Devices` and `Backward` are then sent as messages of their own
+(`IPCInterleaver.ask` picks between the two), and `SandboxDriver.pump` answers
+each with a `Reply`, calling the same handler with no proxy.
 
 ## Lifecycle
 
@@ -329,8 +335,8 @@ and shipped as text with the terminal exception's class name.
 ### Persistent ids and the meta model
 
 `IPCCloudUnpickler.persistent_load` (`src/ndif/services/ray/sandbox/meta.py`)
-resolves the payload's persistent ids in three steps: `"Interleaver"` becomes an
-`IPCInterleaver` bound to this request's link
+resolves the payload's persistent ids in three steps: `"Interleaver"` becomes the
+request's one `IPCInterleaver`, bound to its link and shared by every envoy
 (checked first, so the meta model's own interleaver can't shadow it); anything in
 `PERSISTENT_OBJECTS` (`Module:<path>`, `Tokenizer`, `Pipeline`, …) resolves to the
 runner's **meta** object, which lets a block call `model.tokenizer(...)` without a
@@ -575,9 +581,15 @@ The runner holds a **meta** model — structure, no weights.
   `inputs=`, a backward from several tensors, a backward inside a backward
   block, a backward block outside a trace, `register_hook` and `retain_grad()`
   on a value read from the model, a backward through an earlier trace's edit
+  or through a module call made before a trace that has since ended
   (`autograd.STALE`), and a gradient that has to reach a read as it was before a
   later in-place edit of it (`autograd.EDITED`). Inside a backward block,
   `.grad` is served for tensors the model has.
+- **Module calls between traces hold their arguments.** A tensor that requires
+  grad, given to a module between two traces of a session, stays allocated in
+  the runner until the next trace ends, backward or not. A loop of such calls
+  with no trace in it grows by one argument per call; `torch.no_grad()` around
+  calls that need no gradient avoids it.
 - **`eproperty` write-back transforms don't fire.** A transform is bound onto the
   mediator in the runner, whose `handle` never runs.
 

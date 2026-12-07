@@ -189,7 +189,10 @@ def call(driver, proxy, request):
     ``hook=True`` lets the trace watch the call, for a module attached to
     the tree rather than one the forward already runs. The host's ``Envoy``
     is the real, unpatched class (the IPC patches load only in the runner),
-    so this is the trusted path's behavior by construction."""
+    so this is the trusted path's behavior by construction.
+
+    ``proxy`` is None for a call between traces. Nothing is interleaving
+    there, so the module runs the ordinary way whatever ``hook`` is."""
     return envoy_at(driver.model, request.path)(
         *request.args, hook=request.hook, **request.kwargs
     )
