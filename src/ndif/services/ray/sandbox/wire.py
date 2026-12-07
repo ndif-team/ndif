@@ -171,6 +171,8 @@ class Link:
         self.home = None
         #: This end's half of the gradient graph (``autograd.py``), or None.
         self.graph = None
+        #: The runner's interleaver for this request (``worker.py``), or None.
+        self.interleaver = None
 
     @classmethod
     def connect(cls, path: str, first: int, timeout: float = 60.0) -> "Link":

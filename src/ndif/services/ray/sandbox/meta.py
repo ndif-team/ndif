@@ -116,7 +116,7 @@ class IPCCloudUnpickler(CustomCloudUnpickler):
 
     def __init__(self, file, persistent_objects, link) -> None:
         super().__init__(file, persistent_objects)
-        self.link = link
+        self.interleaver = IPCInterleaver(link)
 
     def persistent_load(self, pid):
         # One interleaver is shared across the envoy tree; bind it to this
@@ -125,7 +125,7 @@ class IPCCloudUnpickler(CustomCloudUnpickler):
         # weights themselves are never in this process — a resolved module is the
         # meta build's, and reads of its activations still cross the socket.
         if pid == "Interleaver":
-            return IPCInterleaver(self.link)
+            return self.interleaver
         elif pid in self.persistent_objects:
             return self.persistent_objects[pid]
 
