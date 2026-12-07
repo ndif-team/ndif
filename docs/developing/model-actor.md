@@ -128,7 +128,7 @@ The controller moves a replica between levels through `Deployment.cache` and
 | Call | Method | What happens |
 |---|---|---|
 | HOT→WARM | `BaseModelDeployment.to_cache` | `cancel("preempted")` any in-flight run, `_module.to("cpu")`, `synchronize` + `gc.collect` + `empty_cache`, `self.cached = True` |
-| WARM→HOT | `BaseModelDeployment.from_cache` | Re-apply limits for the (possibly different) GPUs, compute a balanced `device_map`, `redispatch` onto it, verify, `self.cached = False`, emit `ModelLoadTimeMetric(load_type="from_cache")` |
+| WARM→HOT | `BaseModelDeployment.from_cache` | Re-apply limits for the (possibly different) GPUs, compute a balanced `device_map`, `redispatch` onto it (a `DiffusionModel`: `_module.to` the first card), verify, `self.cached = False`, emit `ModelLoadTimeMetric(load_type="from_cache")` |
 
 `redispatch` is not a bare `dispatch_model`. It strips the previous dispatch's
 accelerate hooks first, or the new ones stack on top of them, and it keeps every

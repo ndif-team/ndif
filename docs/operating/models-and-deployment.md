@@ -353,6 +353,23 @@ invisible to the server. The **client** needs `peft` too, to graft the adapter's
 architecture onto its meta model so its module paths match the server's. A bad
 adapter id surfaces as a normal user-facing `ERROR` with the real message.
 
+## Diffusion pipelines
+
+A diffusers pipeline is served through nnsight's `DiffusionModel`, named with
+`--envoy-class` (or `envoy_class:` in a models.yaml entry):
+
+```bash
+ndif deploy stable-diffusion-v1-5/stable-diffusion-v1-5 \
+    --envoy-class nnsight.modeling.diffusion.DiffusionModel
+```
+
+- The key holds no task: a client sends its `task=` with each request, so one
+  deployment serves every task.
+- The safety checker is off, so images come back unfiltered.
+- A pipeline is placed on one card.
+- Decoding needs memory above the weights, about 3.6 GB per 1024 px image on
+  stable-diffusion-xl-base-1.0, so give a pipeline a `padding_bias`.
+
 ## Worked example
 
 On the compose stack, deploy gpt2 pinned, check it, and take it back down:
