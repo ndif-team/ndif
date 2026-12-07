@@ -1,12 +1,13 @@
 """Serving a diffusers pipeline wrapped in nnsight's ``DiffusionModel``.
 
-The load and restore cases need a CUDA device and the tiny pipeline in the
-Hugging Face cache. No server.
+The load, restore and sandbox cases need a CUDA device and the tiny pipeline
+in the Hugging Face cache. No server.
 """
 
 from __future__ import annotations
 
 import importlib
+import io
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +19,6 @@ pytest.importorskip(
 pytest.importorskip("diffusers")
 
 from click.testing import CliRunner
-from nnsight.modeling.diffusion import DiffusionModel
 from nnsight.modeling.huggingface import HuggingFaceModel
 
 from ndif.services.ray.deployments.modeling.base import BaseModelDeployment
@@ -72,15 +72,28 @@ def test_a_parked_pipeline_comes_back_on_its_card():
     torch.testing.assert_close(run(model), sample)
 
 
-def test_an_untrusted_request_is_refused():
-    from ndif.common.errors import UntrustedOnDiffusionError
-    from ndif.services.ray.sandbox.model import SandboxModelDeployment
+@needs_cuda
+def test_an_untrusted_request_reads_each_invokes_own_rows():
+    from test_sandbox_host import Capture, deployment_for, request_for
 
-    deployment = object.__new__(SandboxModelDeployment)
-    deployment.model = object.__new__(DiffusionModel)
+    model = actor().load_from_disk()
+    capture = Capture()
+    with model.trace(num_images_per_prompt=2, backend=capture) as tracer:
+        with tracer.invoke("a photo of a cat"):
+            one = model.unet.output[0].save()
+        with tracer.invoke(["a dog", "a fox"]):
+            two = model.unet.output[0].save()
 
-    with pytest.raises(UntrustedOnDiffusionError, match="trusted access only"):
-        deployment.run_in_runner(SimpleNamespace())
+    deployment = deployment_for(model)
+    try:
+        data, _ = deployment.run_in_runner(request_for(capture.blob, []))
+    finally:
+        deployment.discard_sandbox()
+        deployment.close()
+
+    saved = torch.load(io.BytesIO(data), weights_only=False)
+    # Two images per prompt, doubled by guidance.
+    assert (len(saved["one"]), len(saved["two"])) == (4, 8)
 
 
 def test_the_status_reads_the_repo_id_off_the_key(monkeypatch):

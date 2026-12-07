@@ -1,6 +1,6 @@
 ---
 title: Models and Deployment
-one_liner: Getting a model running on an NDIF — model keys, every way a deployment gets created, the per-model config fields, `trust_remote_code` in the key, how GPU memory is checked before a deploy is accepted, tensor parallelism, pinning, eviction, export, PEFT adapters, and diffusion pipelines.
+one_liner: Getting a model running on an NDIF — model keys, every way a deployment gets created, the per-model config fields, `trust_remote_code` in the key, how GPU memory is checked before a deploy is accepted, tensor parallelism, pinning, eviction, export, and PEFT adapters.
 tags: [operating, controller, cli, ray, runbook, gotchas]
 related: [docs/concepts/deployments-and-eviction.md, docs/operating/cli.md, docs/operating/dashboard.md, docs/operating/configuration.md, docs/operating/quickstart.md, docs/concepts/queue-and-scheduling.md, docs/concepts/auth-and-limits.md, docs/concepts/sandbox-execution.md, docs/developing/controller-internals.md, docs/developing/model-actor.md, docs/reference/env-vars.md, docs/runbooks/deploy-and-pin-a-model.md, docs/runbooks/model-oom-on-deploy.md]
 sources: [src/ndif/common/types.py, src/ndif/services/api/auth.py, src/ndif/cli/lib/deploy.py, src/ndif/cli/lib/evict.py, src/ndif/cli/lib/models.py, src/ndif/cli/lib/model_config.py, src/ndif/cli/lib/scale.py, src/ndif/cli/commands/export.py, src/ndif/common/schema/controller.py, src/ndif/services/ray/deployments/controller/controller.py, src/ndif/services/ray/deployments/controller/cluster/cluster.py, src/ndif/services/ray/deployments/controller/cluster/node.py, src/ndif/services/ray/deployments/controller/cluster/evaluator.py, src/ndif/services/ray/deployments/controller/cluster/deployment.py, src/ndif/services/ray/deployments/modeling/base.py, src/ndif/services/ray/queue/replica.py, src/ndif/services/ray/queue/processor.py, src/ndif/services/dashboard/backend/routers/deployments.py, src/ndif/services/dashboard/jobs/reconcile.py]
@@ -55,8 +55,7 @@ wrapper class on the meta device (no weights, no GPU) and calling nnsight's
   `trust_remote_code=True`; see
   [`trust_remote_code` in the model key](#trust_remote_code-in-the-model-key).
 - **The wrapper class**, `nnsight.modeling.transformers.TransformersModel` by
-  default (`DEFAULT_ENVOY_CLASS`); `--envoy-class` names another, as for a
-  [diffusion pipeline](#diffusion-pipelines).
+  default (`DEFAULT_ENVOY_CLASS`).
 
 The client sends the key it computed; the server never guesses. "Model not
 deployed" is almost always a key mismatch — compare `ndif status --json-output`
@@ -353,36 +352,6 @@ from the Hub by id at first use, so a local adapter path on the client is
 invisible to the server. The **client** needs `peft` too, to graft the adapter's
 architecture onto its meta model so its module paths match the server's. A bad
 adapter id surfaces as a normal user-facing `ERROR` with the real message.
-
-## Diffusion pipelines
-
-A diffusers pipeline is served through nnsight's `DiffusionModel`. The class is
-part of the model key, so it is named with `--envoy-class` (or `envoy_class:` in a
-models.yaml entry) on `ndif deploy` and on every later `scale`, `evict` and
-`restart`:
-
-```bash
-ndif deploy stable-diffusion-v1-5/stable-diffusion-v1-5 \
-    --envoy-class nnsight.modeling.diffusion.DiffusionModel
-```
-
-- The key holds no task: a client sends its `task=` with each request, so one
-  deployment serves every task.
-- **The safety checker is off**, so images come back unfiltered. Its module stays
-  loaded, because a client's model tree has it.
-- **Decoding needs memory above the weights**, in bfloat16 about 0.9 GB per
-  512 px image on stable-diffusion-v1-5 and about 3.6 GB per 1024 px image on
-  stable-diffusion-xl-base-1.0 (7.5 GB for two, 15 GB for four). The default
-  padding leaves 0.9 GB for SD 1.5 and 1.4 GB for SDXL, so SD 1.5 decodes one
-  image and SDXL at its default size none. Give a pipeline a `padding_bias` for
-  the images a request makes.
-- **Serve it in bfloat16**, the default. Under `--dtype float16` the actor's
-  autocast overrides SDXL's float32 VAE decode, and the images come back black.
-- **Trusted requests only.** The sandboxed actor (`SandboxModelActor`) refuses an
-  untrusted request with `UntrustedOnDiffusionError`; on the plain `ModelActor` no
-  request is sandboxed.
-- **One card.** A pipeline that needs more than one is not supported.
-- The server needs `diffusers` 0.40 or later (the `ext` extra).
 
 ## Worked example
 

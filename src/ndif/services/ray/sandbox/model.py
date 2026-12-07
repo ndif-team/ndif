@@ -22,10 +22,9 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import ray
 
-from nnsight.modeling.diffusion import DiffusionModel
 from nnsight.schema.response import Status
 
-from ....common.errors import UntrustedOnCPUError, UntrustedOnDiffusionError
+from ....common.errors import UntrustedOnCPUError
 from ..deployments.modeling.base import BaseModelDeployment
 from .driver import RunnerError, SandboxDriver
 from .host import Pool
@@ -92,8 +91,6 @@ class SandboxModelDeployment(BaseModelDeployment):
         self, request: "BackendRequestModel"
     ) -> "tuple[bytes, float | None]":
         """Hand a runner the block and drive the model until it finishes."""
-        if isinstance(self.model, DiffusionModel):
-            raise UntrustedOnDiffusionError()
         if not any(device.type == "cuda" for device in self.model.devices):
             raise UntrustedOnCPUError()
         # `kill` is gated on this: it is how the actor knows a request is in

@@ -212,16 +212,13 @@ All of these connect via `ensure_ray_connected` (`src/ndif/cli/lib/_common.py`),
 which trusts `RayProvider.connected()` — Ray initialized, the address listening,
 *and* the controller resolvable — and does one reset-and-reconnect before
 failing with `Cannot connect to Ray at <url>`. Each resolves a checkpoint to a
-model key, which includes the task (a `DiffusionModel` key has none): `--task`
-when given, else inferred from the checkpoint as an nnsight client does. A
-deployment made with a non-default task or `--envoy-class` needs the same flag
-on every later `scale`, `evict` and `restart`. On a diffusion checkpoint, `evict`,
-`scale` or `restart` without `--envoy-class` fails with transformers'
-`This model is meant to be used with diffusers not with transformers`.
+model key, which includes the task: `--task` when given, else inferred from the
+checkpoint as an nnsight client does. A deployment made with a non-default task
+needs the same `--task` on every later `scale`, `evict` and `restart`.
 
 ### `ndif deploy`
 
-`ndif deploy [CHECKPOINTS...] [-f FILE] [--sync] [--revision REV] [--task TASK] [--envoy-class PATH] [--trust-remote-code] [--pinned] [--replicas N] [--actor-class PATH] [--dtype DTYPE] [--gpus N] [--size-bytes N] [--padding-factor F] [--padding-bias N] [--max-tp N] [--ray-address ADDR]`
+`ndif deploy [CHECKPOINTS...] [-f FILE] [--sync] [--revision REV] [--task TASK] [--trust-remote-code] [--pinned] [--replicas N] [--actor-class PATH] [--dtype DTYPE] [--gpus N] [--size-bytes N] [--padding-factor F] [--padding-bias N] [--max-tp N] [--ray-address ADDR]`
 
 | Option | Type / default | Effect |
 |---|---|---|
@@ -230,7 +227,6 @@ on every later `scale`, `evict` and `restart`. On a diffusion checkpoint, `evict
 | `--sync` | flag, off | reconcile the cluster to the file exactly; requires `-f`, forbids positional args |
 | `--revision` | str, unset | HF branch/revision; part of the model key |
 | `--task` | str, unset | pipeline task (`text-generation`, `fill-mask`, ...); part of the model key, so each task is its own deployment. Inferred when unset |
-| `--envoy-class` | dotted path, `nnsight.modeling.transformers.TransformersModel` | nnsight class the model is wrapped in; part of the model key. A diffusers pipeline takes `nnsight.modeling.diffusion.DiffusionModel` ([Diffusion pipelines](models-and-deployment.md#diffusion-pipelines)) |
 | `--trust-remote-code` | flag, off | let the checkpoint's own modelling code run at load; part of the model key |
 | `--pinned` | flag, off | exempt from autoscaling / cache eviction |
 | `--replicas` | int, `1` | **new** replicas to add per model |
@@ -308,7 +304,7 @@ error. The fully annotated example is in
 
 ### `ndif scale`
 
-`ndif scale CHECKPOINT [-n N] [--revision REV] [--task TASK] [--envoy-class PATH] [--actor-class PATH] [--dtype DTYPE] [--gpus N] [--execution-timeout SECONDS] [--trust-remote-code] [--pinned] [--ray-address ADDR]`
+`ndif scale CHECKPOINT [-n N] [--revision REV] [--task TASK] [--actor-class PATH] [--dtype DTYPE] [--gpus N] [--execution-timeout SECONDS] [--trust-remote-code] [--pinned] [--ray-address ADDR]`
 
 Adds `-n` replicas (default 1, additive) that look like the ones already serving
 that model: unspecified settings are copied from a live replica rather than
@@ -322,9 +318,9 @@ with `--trust-remote-code` needs the flag here too, as on `evict` and `restart`.
 
 ### `ndif evict`
 
-`ndif evict [CHECKPOINTS...] [--revision REV] [--task TASK] [--envoy-class PATH] [--trust-remote-code] [--replica ID] [--all] [--ray-address ADDR]`
+`ndif evict [CHECKPOINTS...] [--revision REV] [--task TASK] [--trust-remote-code] [--replica ID] [--all] [--ray-address ADDR]`
 
-`--revision`, `--task` and `--envoy-class` apply to *every* checkpoint given. `--replica ID`
+`--revision` and `--task` apply to *every* checkpoint given. `--replica ID`
 targets one replica and requires exactly one checkpoint. `--all` targets every
 currently-HOT model key and cannot be combined with checkpoints or `--replica`.
 Without `--replica` the controller removes **every HOT and WARM replica** of the
@@ -337,7 +333,7 @@ target; name it explicitly.
 
 ### `ndif restart`
 
-`ndif restart CHECKPOINT [--revision REV] [--task TASK] [--envoy-class PATH] [--trust-remote-code] [--replica ID] [--ray-address ADDR]`
+`ndif restart CHECKPOINT [--revision REV] [--task TASK] [--trust-remote-code] [--replica ID] [--ray-address ADDR]`
 — resolves the model key, asks the controller for the deployment's replicas,
 then per replica calls `ray.kill(actor, no_restart=False)` and waits for it to
 come back (`src/ndif/cli/lib/restart.py` `_restart_one`). The actor is declared

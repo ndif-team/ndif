@@ -103,8 +103,7 @@ model = HuggingFaceModel.from_model_key(
   `verify_device_placement` walks every parameter and buffer and raises if one is
   still on `meta`/`cpu`, sits on an unassigned card, or if an assigned card holds
   nothing. Grads are disabled and `ModelLoadTimeMetric` is emitted with
-  `load_type="initial"`. A `DiffusionModel`'s pipeline gets `safety_checker = None`
-  ([Diffusion pipelines](../operating/models-and-deployment.md#diffusion-pipelines)).
+  `load_type="initial"`.
 - The constructor then runs `gc.collect()` and `gc.freeze()`, moving the loaded
   model's objects into the permanent generation so the full `gc.collect` in
   `cleanup()` skips them on every request. `from_cache` does not refreeze: a
@@ -129,7 +128,7 @@ The controller moves a replica between levels through `Deployment.cache` and
 | Call | Method | What happens |
 |---|---|---|
 | HOT→WARM | `BaseModelDeployment.to_cache` | `cancel("preempted")` any in-flight run, `_module.to("cpu")`, `synchronize` + `gc.collect` + `empty_cache`, `self.cached = True` |
-| WARM→HOT | `BaseModelDeployment.from_cache` | Re-apply limits for the (possibly different) GPUs, compute a balanced `device_map`, `redispatch` onto it (a `DiffusionModel`: `_module.to` the first card), verify, `self.cached = False`, emit `ModelLoadTimeMetric(load_type="from_cache")` |
+| WARM→HOT | `BaseModelDeployment.from_cache` | Re-apply limits for the (possibly different) GPUs, compute a balanced `device_map`, `redispatch` onto it, verify, `self.cached = False`, emit `ModelLoadTimeMetric(load_type="from_cache")` |
 
 `redispatch` is not a bare `dispatch_model`. It strips the previous dispatch's
 accelerate hooks first, or the new ones stack on top of them, and it keeps every
