@@ -192,9 +192,9 @@ kind of request is a class in `messages.py`, a handler registered with `@control
 and the park in the runner.
 
 Between two traces of a session the block runs with no worker to park. `Call`,
-`Devices` and `Backward` are then sent as messages of their own, and
-`SandboxDriver.pump` answers each with a `Reply`, calling the same handler with
-no proxy.
+`Devices` and `Backward` are then sent as messages of their own
+(`IPCInterleaver.ask` picks between the two), and `SandboxDriver.pump` answers
+each with a `Reply`, calling the same handler with no proxy.
 
 ## Lifecycle
 
@@ -335,8 +335,8 @@ and shipped as text with the terminal exception's class name.
 ### Persistent ids and the meta model
 
 `IPCCloudUnpickler.persistent_load` (`src/ndif/services/ray/sandbox/meta.py`)
-resolves the payload's persistent ids in three steps: `"Interleaver"` becomes an
-`IPCInterleaver` bound to this request's link
+resolves the payload's persistent ids in three steps: `"Interleaver"` becomes the
+request's one `IPCInterleaver`, bound to its link and shared by every envoy
 (checked first, so the meta model's own interleaver can't shadow it); anything in
 `PERSISTENT_OBJECTS` (`Module:<path>`, `Tokenizer`, `Pipeline`, …) resolves to the
 runner's **meta** object, which lets a block call `model.tokenizer(...)` without a

@@ -107,7 +107,8 @@ across a process boundary.
 3. **Runner executes.** The runner's `handle` receives the `Payload` and calls
    `execute.run`, which:
    - Deserializes the tracer with `IPCCloudUnpickler`. Persistent ids resolve
-     specially here: the **interleaver** → an `IPCInterleaver` bound to this link;
+     specially here: the **interleaver** → one `IPCInterleaver` bound to this link,
+     shared by every envoy;
      the **model, its modules and its tokenizer** → the runner's own *meta* build
      (structure, no weights), registered by `load_meta_model` at startup and
      re-registered per request by `set_env` when the request's env reshapes the
