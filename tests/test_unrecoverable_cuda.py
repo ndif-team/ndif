@@ -1,50 +1,79 @@
-"""Which failures make a model actor restart itself.
-
-A CUDA error that ends the process's CUDA context fails every later request on
-that replica, and the replica fails them in milliseconds, so it takes requests
-off the queue faster than the healthy ones. `format_error` has to flag these.
-"""
+"""A broken CUDA context, simulated by a failing `synchronize`, restarts the replica;
+a block that fails on weights parked under it is re-queued."""
 
 from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("ray", reason="the model actor is a Ray actor")
 pytest.importorskip("nnsight", reason="the model actor wraps an nnsight model")
 
-from ndif.services.ray.deployments.modeling.base import _is_unrecoverable_cuda_error
+import torch
+from nnsight.schema.response import Status
 
-HINT = (
-    "\nSearch for `{0}' in https://docs.nvidia.com/cuda/cuda-runtime-api/"
-    "group__CUDART__TYPES.html for more information.\n"
-)
-
-
-@pytest.mark.parametrize(
-    "reason",
-    [
-        "device-side assert triggered",
-        "an illegal memory access was encountered",
-        "unspecified launch failure",
-        "uncorrectable ECC error encountered",
-        # What both replicas on a card raised on every request after the card
-        # reported a double-bit memory error (Xid 48).
-        "unrecognized error code",
-    ],
-)
-def test_an_error_that_ends_the_cuda_context_restarts_the_replica(reason):
-    error = RuntimeError(f"CUDA error: {reason}" + HINT.format(reason))
-    assert _is_unrecoverable_cuda_error(error)
+from ndif.common.providers.ray import CachedActorError
+from ndif.services.ray.deployments.modeling import base
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB. GPU 0 has"),
-        RuntimeError("CUDA error: out of memory" + HINT.format("out of memory")),
-        RuntimeError("CUDA error: invalid argument" + HINT.format("invalid argument")),
-        ValueError("shape mismatch"),
-    ],
-)
-def test_a_failure_the_replica_survives_does_not(error):
-    assert not _is_unrecoverable_cuda_error(error)
+class Request:
+    id, identity, env = "r", {}, {}
+
+    def respond(self, status, description="", **kwargs):
+        pass
+
+
+def test_a_broken_cuda_context_restarts_the_replica(monkeypatch):
+    def fail(*args):
+        raise torch.AcceleratorError("CUDA error: misaligned address")
+
+    monkeypatch.setattr(torch.cuda, "synchronize", fail)
+    monkeypatch.setattr(base, "gpu_baselines", lambda gpu_mem_bytes_by_id: {})
+    actor = object.__new__(base.BaseModelDeployment)
+    actor.model_key, actor.replica_id, actor.execution_timeout = "m", "r0", None
+    actor.gpu_mem_bytes_by_id, actor.cached = {0: 1}, False
+    actor.kill_switch = asyncio.Event()
+    actor.model = SimpleNamespace(
+        _remoteable_set_env=lambda env: None,
+        interleaver=SimpleNamespace(cancel=lambda: None),
+        _module=torch.nn.Module(),
+    )
+    actor.execute = fail
+    restarts = []
+    actor.restart = lambda: restarts.append(True)
+
+    asyncio.run(actor.run(Request()))
+
+    assert restarts == [True]
+
+
+def test_a_block_that_fails_on_parked_weights_is_requeued():
+    error = RuntimeError("Expected all tensors to be on the same device")
+
+    def fail(request):
+        actor.cached = True  # to_cache moved the weights to CPU meanwhile
+        raise error
+
+    actor = object.__new__(base.BaseModelDeployment)
+    actor.model_key, actor.replica_id, actor.execution_timeout = "m", "r0", None
+    actor.gpu_mem_bytes_by_id, actor.cached = {}, False
+    actor.kill_switch = asyncio.Event()
+    actor.model = SimpleNamespace(
+        _remoteable_set_env=lambda env: None,
+        interleaver=SimpleNamespace(cancel=lambda: None),
+        _module=torch.nn.Module(),
+    )
+    actor.execute = fail
+    statuses = []
+    request = SimpleNamespace(
+        id="r", identity={}, env={},
+        respond=lambda status, *args, **kwargs: statuses.append(status),
+    )
+
+    with pytest.raises(CachedActorError) as requeued:
+        asyncio.run(actor.run(request))
+
+    assert requeued.value.__cause__ is error
+    assert statuses == [Status.RUNNING]

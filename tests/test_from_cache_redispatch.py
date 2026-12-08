@@ -15,6 +15,7 @@ load and on every re-dispatch, in the order a multi-GPU load produces them
 
 from __future__ import annotations
 
+import asyncio
 import functools
 
 import pytest
@@ -31,6 +32,7 @@ from nnsight.modeling.transformers import TransformersModel
 from transformers import AutoModelForCausalLM
 from transformers.integrations.accelerate import _get_device_map
 
+from ndif.services.ray.deployments.modeling.base import BaseModelDeployment
 from ndif.services.ray.deployments.modeling.util import redispatch
 
 REPO = "gpt2"
@@ -92,3 +94,41 @@ def test_trace_survives_cache_cycles(model, monkeypatch):
         layer0_after, logits_after = run(model)  # raised OutOfOrderError before the fix
         torch.testing.assert_close(layer0_after, layer0)
         torch.testing.assert_close(logits_after, logits)
+
+
+def actor(model):
+    """The actor around ``model``, built without Ray, with card 0 as its budget."""
+    actor = object.__new__(BaseModelDeployment)
+    actor.model, actor.model_key, actor.replica_id, actor.execution_ident = model, REPO, None, None
+    actor.gpu_mem_bytes_by_id = {0: torch.cuda.get_device_properties(0).total_memory}
+    return actor
+
+
+def test_a_restored_pipeline_puts_inputs_on_the_restored_card(model):
+    model.pipeline.device = torch.device("cuda", 1)  # the card it was parked from
+    model._module.to("cpu")
+    restored = actor(model)
+
+    restored.from_cache(restored.gpu_mem_bytes_by_id)
+
+    assert model.pipeline.device == torch.device("cuda", 0)
+
+
+def test_parking_frees_the_cublas_workspace(model):
+    parked = actor(model)
+    parked.from_cache(parked.gpu_mem_bytes_by_id)
+    run(model)  # the first matmul on a card allocates the workspace
+    asyncio.run(parked.to_cache())
+    allocated = torch.cuda.memory_allocated(0)
+
+    torch.ones(2, 2, device=0) @ torch.ones(2, 2, device=0)
+
+    assert torch.cuda.memory_allocated(0) > allocated, "the matmul found a workspace"
+
+
+def test_parking_raises_while_the_card_still_holds_memory(model):
+    # How bitsandbytes int8 keeps CB and SCB: a plain attribute .to() does not move.
+    model._module.lm_head.held = torch.empty(512 * 2**20, dtype=torch.uint8, device=0)
+
+    with pytest.raises(RuntimeError, match="GPU 0 still holds"):
+        asyncio.run(actor(model).to_cache())

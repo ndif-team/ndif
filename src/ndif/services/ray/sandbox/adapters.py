@@ -3,8 +3,8 @@
 In the runner the model is weightless and the forward runs on the host, so the
 methods a block reaches the model through are replaced by ones that go over the
 socket: a model call becomes an ``Interleave`` message, a park goes to the host
-untagged, and ``.source``, an ad-hoc module call, ``tracer.cache()`` and
-``tracer.barrier()`` park on a request the host answers. A backward pass runs
+untagged, and ``.source``, ``.device``, an ad-hoc module call, ``tracer.cache()``
+and ``tracer.barrier()`` park on a request the host answers. A backward pass runs
 its own half here and asks the host for the rest (``autograd.py``).
 
 Importing this module changes nothing. `install` applies the replacements, for
@@ -30,7 +30,8 @@ from nnsight.intervention.tracer import InterleavingTracer
 from nnsight.tracing.tracer import WithBlockNotFoundError, push_result
 
 from .autograd import RunnerGraph
-from .messages import Backward, Call, Interleave, Observe, Reply, Source
+from .messages import Backward, Call, Devices, Interleave, Observe, Source
+from .meta import PERSISTENT_OBJECTS
 
 #: The gradient graph of the request this process is running (`serve`).
 GRAPH: "RunnerGraph | None" = None
@@ -127,11 +128,15 @@ class IPCEnvoy(Envoy):
         return result
 
     def __call__(self, *args, hook=False, **kwargs):
-        # An ad-hoc module call (e.g. the logit lens): the module lives on the host,
-        # so park on a `Call` request with the inputs, run its forward there, and
-        # hand the output back. `hook` mirrors Envoy.__call__ (direct forward vs
-        # full module).
-        return getcurrent().parent.switch(Call(self.path, hook, args, kwargs))
+        """An ad-hoc module call, e.g. the logit lens: the host runs the module.
+
+        The module's weights are on the host, so the call is a `Call` request
+        carrying the inputs. The host runs the module (``controls.call``) and
+        answers with its output. ``hook`` goes to the host's ``Envoy.__call__``
+        and means what it does there: False runs the module with the trace
+        stood down, True lets the trace watch the call.
+        """
+        return self.interleaver.ask(Call(self.path, hook, args, kwargs))
 
 
 class IPCSource:
@@ -196,6 +201,19 @@ def ipc_module_source(self: Envoy) -> IPCSource:
     return IPCSource(self, self.path, described)
 
 
+# nnsight's own `.device` and `.devices`, read before `install` replaces them.
+_original_device = Envoy.device.fget
+_original_devices = Envoy.devices.fget
+
+
+def ipc_devices(self: Envoy) -> tuple:
+    """``(device, devices)``: the host module's for the runner's weightless copy
+    of it, and nnsight's own for a module the block made."""
+    if PERSISTENT_OBJECTS.get(f"Module:{self.path}") is not self._module:
+        return _original_device(self), _original_devices(self)
+    return self.interleaver.ask(Devices(self.path))
+
+
 def ipc_recursive_source(self: SourceEnvoy) -> IPCSource:
     """``op.source`` in the runner: drill into a called function recursively.
 
@@ -219,17 +237,12 @@ def ipc_recursive_source(self: SourceEnvoy) -> IPCSource:
     base property uses (cleared on interleaver entry), so a later access this
     run — a ``tracer.iter`` step — doesn't park on an op that already fired.
     """
-    try:
-        mediator = Mediator.current(f"{self.path}.source")
-    except ValueError:
-        # Outside a worker there is no trace to resolve the callable from; the
-        # base property's wording, for parity with the trusted path.
+    interleaver = self.envoy.interleaver
+    if not interleaver.interleaving:
+        # The base property's check and wording.
         raise SourceNotAvailable(
             "recursive `.source` is only available inside a trace"
-        ) from None
-    # The *entered* interleaver — the run's — not `self.envoy.interleaver`, the
-    # unpickling copy.
-    interleaver = mediator.interleaver
+        )
     if interleaver.sourced.get(self.path) is None:
         getcurrent().parent.switch(Source(self.path))
         described = Mediator.value(f"{self.path}.fn")
@@ -357,25 +370,18 @@ def run_backward(
     one backward from those tensors, calling back for the gradients of anything
     the block gave the model, and drives ``block`` if there is one. It answers
     with what its leaves collected, which is added to the runner's.
-
-    Inside a trace the request is a park, like any other the host answers.
-    Between two traces of a session there is no worker to park, and it is a
-    message of its own.
     """
     if create_graph or inputs is not None:
         raise NotImplementedError(
             "`create_graph` and `inputs` are not supported on the untrusted path."
         )
-    try:
-        worker = Mediator.current("backward()")
-    except ValueError:
-        worker = None
-    if block is not None and worker is None:
+    graph = GRAPH
+    interleaver = graph.link.interleaver
+    if block is not None and not interleaver.interleaving:
         raise NotImplementedError(
             "`with loss.backward():` outside a trace is not supported on the "
             "untrusted path."
         )
-    graph = GRAPH
     if graph.running:
         raise NotImplementedError(
             "On the untrusted path, a backward cannot start inside a "
@@ -391,18 +397,13 @@ def run_backward(
     graph.running = True
     try:
         if block is not None:
-            interleaver = worker.interleaver
             index = len(interleaver.mediators)
             interleaver.mediators.append(block)
             torch.Tensor.grad = grad_property()
             # To its first park, which rides in the request.
             block.start(interleaver)
             first = block.pending
-        request = Backward(reached, retain_graph, index, first)
-        if worker is not None:
-            answer = getcurrent().parent.switch(request)
-        else:
-            (answer,) = graph.link.request(request, Reply).args
+        answer = interleaver.ask(Backward(reached, retain_graph, index, first))
         if isinstance(answer, Exception):
             raise answer
         graph.restore(answer)
@@ -457,6 +458,8 @@ def install() -> None:
     # `.source` is a property (not caught by the callable patch above): route it
     # to the host-backed IPCSource so source ops work without a local module.
     Envoy.source = property(ipc_module_source)
+    Envoy.device = property(lambda self: ipc_devices(self)[0])
+    Envoy.devices = property(lambda self: ipc_devices(self)[1])
     InterleavingTracer.cache = ipc_cache
     # `Tensor.backward` is where nnsight's `with loss.backward():` starts too, so
     # this replaces nnsight's patch as well. Two distinct functions for the two

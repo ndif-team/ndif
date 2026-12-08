@@ -10,8 +10,8 @@ Two processes, three faults:
 
 * the ``SourceEnvoy`` the runner's ``IPCSource`` hands out is the plain base
   class, whose ``.source`` reads ``self.envoy.interleaver`` — in the runner
-  that is a never-entered unpickling copy (each persistent ``"Interleaver"`` id
-  loads a fresh ``IPCInterleaver``), so ``interleaving`` is ``False`` mid-trace
+  that was a never-entered unpickling copy (each persistent ``"Interleaver"`` id
+  loaded a fresh ``IPCInterleaver``), so ``interleaving`` was ``False`` mid-trace
   and the property raised its outside-a-trace error;
 * had it not, the base property marks ``interleaver.sourced[path] = None`` and
   builds the instrumented callable *in its own process* — while ``run_op``

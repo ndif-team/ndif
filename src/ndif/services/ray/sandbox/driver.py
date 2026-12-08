@@ -27,11 +27,13 @@ from nnsight.util import apply
 
 from ..deployments.modeling.nns import request_dtype
 from .autograd import HostGraph
-from .controls import HANDLERS, backward, kept_by, serve_recursive_source
+from .controls import HANDLERS, backward, call, devices, kept_by, serve_recursive_source
 from .messages import (
     Backward,
+    Call,
     Control,
     Dangling,
+    Devices,
     Done,
     End,
     Failed,
@@ -269,12 +271,20 @@ class SandboxDriver:
         # callers waiting on a specific reply don't have to untangle them.
         link.always.update({Print: self._log, Failed: self._fail})
         while True:
-            message = link.receive(Interleave, Backward, End)
+            message = link.receive(Interleave, Backward, Devices, Call, End)
             if isinstance(message, End):
                 return message.saved, message.deserialize_ms
             if isinstance(message, Backward):
                 # A backward between two traces of a session.
                 link.send(Reply(None, (backward(self, None, message),)))
+            elif isinstance(message, Devices):
+                link.send(Reply(None, (devices(self, None, message),)))
+            elif isinstance(message, Call):
+                # A module applied between two traces of a session, in the
+                # autocast region a forward runs in.
+                with request_dtype(self.dtype):
+                    output = call(self, None, message)
+                link.send(Reply(None, (output,)))
             else:
                 self.interleave(link, message)
 

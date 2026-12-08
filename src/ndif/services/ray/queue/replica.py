@@ -38,7 +38,7 @@ from ....common.providers.ray import (
 from ....common.schema import Status
 from ....common.schema.controller import DeployResponse, DeploymentConfig
 from ....common.schema.request import BackendRequestModel
-from ....common.telemetry import elapsed_ms, error_type_name, event
+from ....common.telemetry import bind, elapsed_ms, error_type_name, event
 from ....common.types import MODEL_KEY, REPLICA_ID
 
 if TYPE_CHECKING:
@@ -140,6 +140,10 @@ class Replica:
         failure it de-registers before propagating.
         """
         replica = await cls.provision(model_key, processor)
+        # A parked replica comes back under the id it had, so the pool may
+        # already hold it. One worker per replica.
+        if replica.replica_id in processor.replicas:
+            return processor.replicas[replica.replica_id]
         processor.replicas[replica.replica_id] = replica
         try:
             await replica.wait()
@@ -187,7 +191,10 @@ class Replica:
         try:
             while not self.dropped:
                 request = await self.queue.get()
-                await self.dispatch(request)
+                # Everyone still queued has moved up a place.
+                await self.processor.reply()
+                with bind(replica_id=self.replica_id, **request.identity):
+                    await self.dispatch(request)
         finally:
             self.processor.replicas.pop(self.replica_id, None)
             if not self.processor.queue.empty():
@@ -221,7 +228,6 @@ class Replica:
         """
         self.current_request = request
         self.current_started_at = time.time()
-        request.replica_id = self.replica_id
 
         try:
             refusal = await runtime_limit.refusal(request.email, request.tags)
@@ -257,11 +263,6 @@ class Replica:
                 logger,
                 "request errored: cancelled mid-dispatch",
                 level=logging.WARNING,
-                model_key=self.model_key,
-                replica_id=self.replica_id,
-                request_id=request.id,
-                api_key=request.api_key,
-                email=request.email,
                 stage="running",
                 error_type="cancelled",
                 exec_ms=elapsed_ms(self.current_started_at),
@@ -281,11 +282,6 @@ class Replica:
                     f"Replica {self.model_key}[{self.replica_id}] evicted "
                     f"({type(e).__name__}) — re-queueing request, dropping from pool.",
                     level=logging.WARNING,
-                    model_key=self.model_key,
-                    replica_id=self.replica_id,
-                    request_id=request.id,
-                    api_key=request.api_key,
-                    email=request.email,
                     stage="running",
                     error_type=f"evicted:{error_type_name(e)}",
                     exec_ms=elapsed_ms(self.current_started_at),
@@ -301,11 +297,6 @@ class Replica:
                 "request errored during execution",
                 level=logging.ERROR,
                 exc_info=True,
-                model_key=self.model_key,
-                replica_id=self.replica_id,
-                request_id=request.id,
-                api_key=request.api_key,
-                email=request.email,
                 stage="running",
                 error_type=error_type_name(e),
                 exec_ms=elapsed_ms(self.current_started_at),
@@ -330,8 +321,6 @@ class Replica:
                     f"Replica {self.model_key}[{self.replica_id}] restarted "
                     f"and ready.",
                     level=logging.WARNING,
-                    model_key=self.model_key,
-                    replica_id=self.replica_id,
                     stage="restart",
                     event_type="replica_restarted",
                     exec_ms=elapsed_ms(restart_started),
@@ -352,12 +341,13 @@ class Replica:
         """
         request = self.current_request
         if request is not None:
-            await request.arespond(
-                Status.ERROR,
-                message
-                or "Replica was evicted while processing your request. "
-                "Sorry for the inconvenience. Please try again later.",
-            )
+            with bind(replica_id=self.replica_id):
+                await request.arespond(
+                    Status.ERROR,
+                    message
+                    or "Replica was evicted while processing your request. "
+                    "Sorry for the inconvenience. Please try again later.",
+                )
 
         if self.task is not None and not self.task.done():
             self.task.cancel()
@@ -375,7 +365,8 @@ class Replica:
         request = self.current_request
         if request is None:
             return
-        await request.arespond(Status.ERROR, message)
+        with bind(replica_id=self.replica_id):
+            await request.arespond(Status.ERROR, message)
 
         # The caller matched current_request a moment ago, so the actor's
         # in-flight request is overwhelmingly this one; the race we accept is

@@ -46,8 +46,7 @@ lifetime="detached", runtime_env=...).remote(**deployment_args.model_dump())`, w
 
 Only these five fields cross the boundary — a constructor parameter that isn't a
 field here can never be set by the controller. `BaseModelDeployment.__init__` binds
-all five by name; anything else lands in `self.kwargs`, forwarded verbatim into
-`from_model_key` at load time. `trust_remote_code` is not an argument: `from_model_key`
+all five by name. `trust_remote_code` is not an argument: `from_model_key`
 reads it off the model key
 ([Models and Deployment](../operating/models-and-deployment.md#trust_remote_code-in-the-model-key)).
 `dtype` is kept twice: `dtype_name` (what the loader is handed — a quantization name
@@ -60,9 +59,9 @@ sinks installed on the driver don't exist here. Their config arrives via the act
 `src/ndif/services/ray/deployments/controller/cluster/deployment.py`) along with `NDIF_SERVICE=model` and
 `RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1` — that last one matters, because the
 actor sees *every* GPU on the node and targets the assigned ones itself.
-`PYTORCH_CUDA_ALLOC_CONF` is not set: the actor runs with torch's default
-allocator, because memory from `expandable_segments:True` cannot be shared with a
-sandbox runner
+`PYTORCH_CUDA_ALLOC_CONF` is `max_split_size_mb:64`, not
+`expandable_segments:True`, because memory from expandable segments cannot be
+shared with a sandbox runner
 ([the cost](../runbooks/model-oom-on-deploy.md#what-the-ledger-does-not-know)). The actor
 registers as `{replica_id}:ModelActor:{model_key}` in the `NDIF` namespace
 (`Deployment.name`), which is what the queue looks up (`model_handle` in
@@ -83,7 +82,7 @@ else:
     placement = {"device_map": "balanced",
                  "max_memory": build_max_memory(self.gpu_mem_bytes_by_id)}
 model = HuggingFaceModel.from_model_key(
-    self.model_key, dispatch=True, dtype=self.dtype_name, **placement, **self.kwargs)
+    self.model_key, dispatch=True, dtype=self.dtype_name, **placement)
 ```
 
 - `set_default_gpu` (`src/ndif/services/ray/deployments/modeling/util.py`) pins the default CUDA device to the first assigned GPU:
@@ -128,7 +127,7 @@ The controller moves a replica between levels through `Deployment.cache` and
 
 | Call | Method | What happens |
 |---|---|---|
-| HOT→WARM | `BaseModelDeployment.to_cache` | `cancel("preempted")` any in-flight run, `_module.to("cpu")`, `reset_process_limits`, `synchronize` + `gc.collect` + `empty_cache`, `self.cached = True` |
+| HOT→WARM | `BaseModelDeployment.to_cache` | `cancel("preempted")` any in-flight run, `_module.to("cpu")`, `synchronize` + `gc.collect`, free cuBLAS's workspaces, `empty_cache`, `self.cached = True` |
 | WARM→HOT | `BaseModelDeployment.from_cache` | Re-apply limits for the (possibly different) GPUs, compute a balanced `device_map`, `redispatch` onto it, verify, `self.cached = False`, emit `ModelLoadTimeMetric(load_type="from_cache")` |
 
 `redispatch` is not a bare `dispatch_model`. It strips the previous dispatch's
@@ -176,8 +175,9 @@ sequenceDiagram
     participant C as client channel
 
     Q->>R: run request
+    R->>R: snapshot linecache/SOURCES/BLOCKS
     R->>C: respond RUNNING
-    R->>R: gpu_baselines; snapshot linecache/SOURCES/BLOCKS
+    R->>R: gpu_baselines
     R->>M: _remoteable_set_env — PEFT swap
     R->>T: run_on_own_thread execute, raced vs timeout and kill_switch
     T->>T: RequestModel.deserialize payload
@@ -188,8 +188,8 @@ sequenceDiagram
     alt blob over the socket cap, or no session_id
         R->>S: put request-id.pt, then presign a GET url
     end
-    R->>R: finally restore snapshots, cleanup
     R->>C: respond COMPLETED with the blob or the url
+    R->>R: finally cleanup, then restore snapshots
 ```
 
 ### The race
@@ -253,7 +253,7 @@ shards prove they can *build* a block before rank 0 commits to a forward pass.
 - `BaseModelDeployment.commit` is the seam between *can this request run* and
   *running it* — empty in the base actor, where the tensor-parallel one releases its
   other ranks.
-- `execute_traced_block` seeds the block, enters the `request_dtype` autocast region
+- `execute_traced_block` enters the `request_dtype` autocast region
   (thread-local, which is why it lives here and not in `run()`), and brackets
   `tracer.execute` in `inc()`/`dec()` the way the client's `Tracer.__exit__` does, so
   `nnsight.save()` records into this thread's save set. Saves are matched **by
@@ -287,34 +287,34 @@ An exception out of the raced block is formatted by
 `RequestError` (unreadable payload, architecture mismatch, an untrusted request to a model that is not on a GPU) reports its own sentence;
 anything else goes through nnsight's `clean_traceback`, which drops nnsight
 internals, then `filter_traceback`, which drops this actor's wrapper frames, leaving
-the user's code with the line text the linecache registration supplied. It also
-returns a *fatal* flag — the CUDA messages in `_UNRECOVERABLE_CUDA_ERRORS`
-("device-side assert triggered", "an illegal memory access was encountered",
-"unspecified launch failure", "uncorrectable ECC error encountered",
-"unrecognized error code") poison the process's CUDA context permanently, so `finally` calls
-`BaseModelDeployment.restart`, i.e. `ray.kill(current_actor, no_restart=False)`, and
-`max_restarts=-1` brings the replica back. `BaseModelDeployment.error_name` names
+the user's code with the line text the linecache registration supplied.
+`BaseModelDeployment.error_name` names
 the failure for telemetry (`error_type`): the exception's class name here; the
 sandbox actor reports the runner-side cause instead of its `RunnerError` wrapper.
 
 ### The finally block, and the upload
 
-`finally` exits nnsight's `block_scope()` (`nnsight.tracing.globals`), entered before the try, restoring
+`run` holds nnsight's `block_scope()` (`nnsight.tracing.globals`) around the whole
+request, through cleanup. Leaving it restores
 `linecache.cache` and nnsight's process-global `SOURCES`/`BLOCKS` memos from the
 snapshots taken on entry — they're keyed by `(filename, line)` and never
 re-validated, so a later request reusing the same trace-site would otherwise run
-*this* request's stale compiled block. It then drops `run`'s own references to the
-block's future: a failed block's exception lives on in it, and through its traceback
+*this* request's stale compiled block. `finally` drops `run`'s own references to the
+block's future and its error: a failed block's exception lives on in them, and through its traceback
 so do the block's frames and every tensor they hold, which cleanup's collection
-could not otherwise reach. Then `restart()` on a fatal error, else
+could not otherwise reach. Then
 `BaseModelDeployment.cleanup`: clear the kill switch and `kill_reason`, drop
-`execution_ident`, `model.interleaver.cancel()`, `synchronize` on **every** card in
+`execution_ident`, `model.interleaver.cancel()`, put back the forward of every module
+the block's `.source` instrumented (`nns.clear_sources`), `synchronize` on **every** card in
 `gpu_mem_bytes_by_id`, then `gc.collect` + `empty_cache`. Every card, because a block
 that fails while the model is on a later card leaves that card's kernels queued, and
 freeing their memory under them is an illegal memory access that fails the next
-request.
+request. A CUDA error that breaks the process's CUDA context makes every later CUDA
+call fail, so the `synchronize` raises `torch.AcceleratorError` and `finally` calls
+`BaseModelDeployment.restart`, i.e. `ray.kill(current_actor, no_restart=False)`, and
+`max_restarts=-1` brings the replica back.
 
-`BaseModelDeployment.prepare_result` zstd-compresses (level 3) when
+`BaseModelDeployment.prepare_result` zstd-compresses (level 1) when
 `request.compress` is set and meters the size. The blob then takes one of two routes
 back, decided against the inline cap, `ObjectStoreProvider.max_socket_result_bytes`
 (`NDIF_MAX_SOCKET_RESULT_BYTES`, 8 MiB by default): under the cap, and with a

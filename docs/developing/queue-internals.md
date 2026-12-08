@@ -190,13 +190,16 @@ autoscaling is the only relief and it caps at `autoscaling_max_replicas`.
 ### start
 
 `Processor.start` asks the controller for the model's current replicas
-(`get_deployment`). If any exist it adopts **all** of them as `Replica` objects;
+(`get_deployment`). If any exist it adopts those not in the pool as `Replica` objects;
 otherwise `Replica.provision()` deploys exactly one — unless the key carries
 `trust_remote_code` and no queued request has `request.trust_remote_code`, which
 raises `DeploymentError` ([API Service](api-service.md#who-may-deploy-a-trust_remote_code-key)). Either way it goes
 `DEPLOYING`, then for each replica: `await replica.wait()`, `replica.start()`,
 status `READY`. `reply()` fires after each phase transition so queued clients
 see `PROVISIONING` / `DEPLOYING` / `QUEUED` in order.
+
+A replica already in the pool was registered by a scale-up that was out when
+the pool emptied. `start` waits on it and leaves starting it to `Replica.deploy`.
 
 On any exception the phase-appropriate message is logged with a traceback
 and — if the Processor never reached READY — passed to `purge()`, which errors
@@ -241,6 +244,10 @@ transient error can't kill the task.
 the pool *before* starting its worker so it counts against the cap while coming
 up, then waits for readiness. That `await` blocks the autoscaling loop for the
 whole model load, which the backoff that follows absorbs anyway.
+
+A parked (WARM) replica comes back under the id it had. If the pool already
+holds that id, `Replica.deploy` returns the pool's replica and starts no second
+worker.
 
 There is no scale-*down* here. Shrinking is eviction, driven by the controller
 (see [Controller Internals](controller-internals.md)), and reaches the queue via

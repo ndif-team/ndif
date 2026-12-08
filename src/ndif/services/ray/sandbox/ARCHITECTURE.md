@@ -46,11 +46,11 @@ across a process boundary.
 | [`host.py`](host.py) | Host-side plumbing: `spawn` a runner, the `Template` a pool forks its runners from, `Pool` that pre-warms runners and hands out a **fresh one per request** (stopped when done), and the `Sandbox` handle. |
 | [`egress.py`](egress.py) | A confined runner's network. Run as a script in front of the runner's command, it leaves the network (`leave_network`), opens the tunnel to the actor's `Door`, and becomes the runner. `Door` is the actor's end, which passes connections to the egress proxy and holds the certificates runners trust. |
 | [`driver.py`](driver.py) | `SandboxDriver`, the **host side** of a request: the request loop, the interleaved run, and a `MediatorProxy` per worker. Knows nothing of Ray, requests or actors, so a test can be a host. |
-| [`controls.py`](controls.py) | The host's handler for each control request (`.source`, an ad-hoc module call, `tracer.cache()`, a backward pass), in a table keyed by the request's type. |
+| [`controls.py`](controls.py) | The host's handler for each control request (`.source`, `.device`, an ad-hoc module call, `tracer.cache()`, a backward pass), in a table keyed by the request's type. |
 | [`runner.py`](runner.py) | The runner process (`python -m sandbox.runner <socket> <parent pid> runner\|template [model_key]`). Accepts a connection, receives the payload, and calls `execute.run`. Building one calls `adapters.install`, **in the runner, never on the host**. In `template` mode it builds once and forks runners (`serve_template`). |
 | [`execute.py`](execute.py) | Runs one request **inside the runner**: deserialize the tracer, execute the block, send back what it saved or its traceback. |
 | [`worker.py`](worker.py) | `IPCInterleaver`, the **worker side** of the interleaver: the loop the host drives. |
-| [`adapters.py`](adapters.py) | The replacements for the nnsight and torch methods that assume the model is local (patched `Mediator.event`, `IPCEnvoy`, `.source`, `tracer.cache()`, barriers, backward passes), and `install`, which applies them. |
+| [`adapters.py`](adapters.py) | The replacements for the nnsight and torch methods that assume the model is local (patched `Mediator.event`, `IPCEnvoy`, `.source`, `.device`, `tracer.cache()`, barriers, backward passes), and `install`, which applies them. |
 | [`meta.py`](meta.py) | The runner's weightless model and the unpickler that resolves a request's ids against it. |
 
 ```
@@ -107,7 +107,8 @@ across a process boundary.
 3. **Runner executes.** The runner's `handle` receives the `Payload` and calls
    `execute.run`, which:
    - Deserializes the tracer with `IPCCloudUnpickler`. Persistent ids resolve
-     specially here: the **interleaver** → an `IPCInterleaver` bound to this link;
+     specially here: the **interleaver** → one `IPCInterleaver` bound to this link,
+     shared by every envoy;
      the **model, its modules and its tokenizer** → the runner's own *meta* build
      (structure, no weights), registered by `load_meta_model` at startup and
      re-registered per request by `set_env` when the request's env reshapes the
@@ -218,7 +219,7 @@ Three things follow from sharing GPU memory:
   at the top, and it is accepted.
 - **`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` cannot be set** for the
   actor or the runner: memory from it cannot be shared by handle, and `export`
-  fails. A model actor runs with the default allocator, and `host.RUNNER_ENV`
+  fails. A model actor runs with `max_split_size_mb:64`, and `host.RUNNER_ENV`
   does not pass the setting on.
 
 A model spread over several GPUs of one process shares on each: a runner opens
@@ -448,6 +449,12 @@ an earlier trace, and one that would have to go through an earlier trace's
 **edit** is refused (`autograd.STALE`). A backward between two traces of a
 session is the same request, sent as a message of its own.
 
+A tensor the block gives a module between two traces crosses with its graph
+too, and nothing releases that until the next trace ends. So a backward through
+such a call works until then and is refused (`autograd.STALE`) after, and a loop
+of calls on tensors that require grad, with no trace in it, holds one argument
+per call in the runner for as long as it runs.
+
 **Lifetime.** The boundary on a read holds the read's memory, so the host keeps
 its tensor for as long as a gradient can still arrive there, which can be long
 after the block dropped its own handle.
@@ -534,7 +541,11 @@ what it carries in its docstring. In brief:
 
 - **host → runner:** `Payload`, `Resume`, `Reply`, `Throw`, `CacheHit`, `Done`, `GradRequest`
 - **runner → host:** `Interleave`, `Park`, `Stop`, `Print`, `End`, `Failed`, `GradReply`
-- **control requests, carried by a `Park`:** `Source`, `Call`, `Observe`, `Backward`
+- **control requests, carried by a `Park`:** `Source`, `Call`, `Devices`, `Observe`, `Backward`
+
+Between two traces of a session there is no worker to park. `Call`, `Devices`
+and `Backward` are then messages of their own, which `SandboxDriver.pump`
+answers with a `Reply`.
 
 Every message travels in an envelope with two more things: the ids of the
 other end's tensors that the sender has dropped, and the tensors whose graph

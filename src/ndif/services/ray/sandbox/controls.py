@@ -25,6 +25,7 @@ from .messages import (
     CacheHit,
     Call,
     Dangling,
+    Devices,
     Observe,
     Source,
     Throw,
@@ -70,7 +71,7 @@ def describe(compiled) -> dict:
 
 @control(Source)
 def source(driver, proxy, request):
-    """Source-instrument the module at ``request.path`` (permanent, idempotent)
+    """Source-instrument the module at ``request.path`` (idempotent)
     and describe it for the runner — the runner's IPCSource asks for this
     because instrumenting its own copy would instrument nothing: the forward
     runs here. ``None`` when the ``forward`` can't be sourced, so the runner
@@ -188,10 +189,23 @@ def call(driver, proxy, request):
     ``hook=True`` lets the trace watch the call, for a module attached to
     the tree rather than one the forward already runs. The host's ``Envoy``
     is the real, unpatched class (the IPC patches load only in the runner),
-    so this is the trusted path's behavior by construction."""
+    so this is the trusted path's behavior by construction.
+
+    ``proxy`` is None for a call between traces. Nothing is interleaving
+    there, so the module runs the ordinary way whatever ``hook`` is."""
     return envoy_at(driver.model, request.path)(
         *request.args, hook=request.hook, **request.kwargs
     )
+
+
+# ------------------------------------------------------------------ .device
+
+
+@control(Devices)
+def devices(driver, proxy, request):
+    """The ``device`` and ``devices`` of the module at ``request.path``."""
+    envoy = envoy_at(driver.model, request.path)
+    return envoy.device, envoy.devices
 
 
 # ------------------------------------------------------------------ tracer.cache()

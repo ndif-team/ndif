@@ -89,7 +89,8 @@ with a `NotImplementedError` whose message says so:
 - a backward inside a backward block, and a backward block outside a trace;
 - `register_hook` and `retain_grad()` on a value read from the model (`NO_HOOK`
   in `src/ndif/services/ray/sandbox/adapters.py`);
-- a backward through an earlier trace's edit (`STALE` in
+- a backward through an earlier trace's edit, or through a module call made
+  before a trace that has since ended (`STALE` in
   `src/ndif/services/ray/sandbox/autograd.py`);
 - a gradient that has to reach a read as it was before a later in-place edit of
   it (`EDITED` in `src/ndif/services/ray/sandbox/autograd.py`).
