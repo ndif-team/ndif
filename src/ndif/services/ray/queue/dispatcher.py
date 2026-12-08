@@ -135,7 +135,7 @@ class Dispatcher:
                     DispatcherStateMetric.update(
                         model_key=processor.model_key,
                         replicas=len(replicas),
-                        executing=sum(replica.busy for replica in replicas),
+                        executing=sum(len(replica.running) for replica in replicas),
                         queue_size=queue_size,
                     )
             await asyncio.sleep(30)
@@ -252,7 +252,7 @@ class Dispatcher:
         for processor in self.processors.values():
             replica = processor.executing_replica(request_id)
             if replica is not None:
-                await replica.kill("Request cancelled by operator.")
+                await replica.kill(request_id, "Request cancelled by operator.")
                 return {"status": "cancelled_execution",
                         "message": f"Request {request_id} cancelled while executing."}
 

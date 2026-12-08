@@ -358,7 +358,7 @@ heap.
 
 > **A dispatcher restart loses every in-flight and queued request.** Once
 > popped, a request waits in a `Processor.queue` or sits in
-> `Replica.current_request` — both plain Python objects in the actor's process.
+> `Replica.running` — both plain Python objects in the actor's process.
 > Whether the actor dies alone (Ray restarts it, and the new one adopts the
 > running replicas through `Processor.start` as requests arrive) or with the
 > head, nothing errors the requests it held. Only requests still in the Redis

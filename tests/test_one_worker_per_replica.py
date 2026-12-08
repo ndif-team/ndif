@@ -45,9 +45,13 @@ class Actor:
         self.ran, self.running, self.most_at_once = [], 0, 0
         self.run = SimpleNamespace(remote=self._run)
         self.__ray_ready__ = SimpleNamespace(remote=self._ready)
+        self.capacity = SimpleNamespace(remote=self._capacity)
 
     async def _ready(self) -> None:
         pass
+
+    async def _capacity(self) -> int:
+        return 1
 
     async def _run(self, request) -> None:
         if not self.restored:

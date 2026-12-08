@@ -170,7 +170,8 @@ Not much, and it is worth being explicit about it:
   is set: a user who is out of runtime is refused at the API, and has each
   request that was already queued errored as a replica reaches it. There is no
   per-key concurrency cap and no limit on how many requests a key sends.
-- **Head-of-line blocking is real.** A replica handles one request at a time,
+- **Head-of-line blocking is real.** A replica handles one request at a time
+  (a [vLLM replica](../operating/vllm.md) as many as its engine takes),
   and `NDIF_DEFAULT_EXECUTION_TIMEOUT_SECONDS` is **unset by default** — so a
   block holds its replica until it finishes. The only relief is autoscaling up to
   the ceiling. Set the timeout on a shared deployment.

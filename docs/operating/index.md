@@ -31,6 +31,7 @@ Step-by-step procedures live in [Runbooks](../runbooks/index.md).
 | [The Compose Stack](compose-stack.md) | You need to know what a container is for, or what breaks without it. |
 | [Configuration](configuration.md) | You're wondering how a setting reaches a process. |
 | [Models and Deployment](models-and-deployment.md) | Deploying, pinning, evicting, or sizing a model. |
+| [vLLM Deployments](vllm.md) | Serving a model with a vLLM engine, which runs many requests at once. |
 | [The ndif CLI](cli.md) | You need the exact command and its flags. |
 | [Admin Dashboard](dashboard.md) | Running the web UI, its auth, and its crons. |
 | [Observability](observability.md) | Finding the logs, metrics, and dashboards. |
