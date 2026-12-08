@@ -180,11 +180,14 @@ class BaseModelDeployment:
 
         torch.cuda.synchronize()
         gc.collect()
+        # PyTorch allocates cuBLAS's workspace like a tensor and keeps it, and
+        # empty_cache cannot return the block it sits in.
+        torch._C._cuda_clearCublasWorkspaces()
         torch.cuda.empty_cache()
 
         self.cached = True
 
-        # The controller books these cards as free; only cuBLAS's workspaces may stay.
+        # The controller books these cards as free.
         for gpu_id in self.gpu_mem_bytes_by_id:
             allocated = torch.cuda.memory_allocated(gpu_id)
             if allocated > 256 * 2**20:

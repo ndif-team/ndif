@@ -114,6 +114,18 @@ def test_a_restored_pipeline_puts_inputs_on_the_restored_card(model):
     assert model.pipeline.device == torch.device("cuda", 0)
 
 
+def test_parking_frees_the_cublas_workspace(model):
+    parked = actor(model)
+    parked.from_cache(parked.gpu_mem_bytes_by_id)
+    run(model)  # the first matmul on a card allocates the workspace
+    asyncio.run(parked.to_cache())
+    allocated = torch.cuda.memory_allocated(0)
+
+    torch.ones(2, 2, device=0) @ torch.ones(2, 2, device=0)
+
+    assert torch.cuda.memory_allocated(0) > allocated, "the matmul found a workspace"
+
+
 def test_parking_raises_while_the_card_still_holds_memory(model):
     # How bitsandbytes int8 keeps CB and SCB: a plain attribute .to() does not move.
     model._module.lm_head.held = torch.empty(512 * 2**20, dtype=torch.uint8, device=0)
