@@ -18,6 +18,7 @@ untrusted path), and what it saved is compared with ``torch.equal``.
 
 from __future__ import annotations
 
+import gc
 import io
 
 import pytest
@@ -30,6 +31,7 @@ from test_sandbox_gradients import (  # noqa: F401  (the last two are fixtures)
     PROMPT,
     assert_matches_trusted,
     refusal,
+    untrusted,
     float32_default,
     model,
 )
@@ -247,6 +249,34 @@ def test_a_backward_through_a_call_is_refused_once_a_later_trace_has_ended(model
             nnsight.save(delta.grad)
 
     assert "when a trace ends" in str(refusal(model, block))
+
+
+# ------------------------------------------------------------------ memory
+
+
+def call_on_a_view_of_a_calls_output(model, backend):
+    out = None
+    with model.session(backend=backend):
+        out = nnsight.save({})
+        with model.trace(PROMPT):
+            hidden = model.transformer.h[5].output
+        delta = torch.zeros(768, device=DEVICE, requires_grad=True)
+        normed = model.transformer.ln_f(hidden + delta)
+        out["logits"] = model.lm_head(normed[:, -1]).detach()
+    return out
+
+
+def test_nothing_of_a_session_outlives_it(model):
+    # The second call's argument reaches the first call's output, which joins
+    # the two tensors the runner sent in one graph on the host.
+    untrusted(model, call_on_a_view_of_a_calls_output)
+    gc.collect()
+    torch.cuda.synchronize()
+    baseline = torch.cuda.memory_allocated()
+    untrusted(model, call_on_a_view_of_a_calls_output)
+    gc.collect()
+    torch.cuda.synchronize()
+    assert torch.cuda.memory_allocated() == baseline
 
 
 # ------------------------------------------------------------------ autocast
