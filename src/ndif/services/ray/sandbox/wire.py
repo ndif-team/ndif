@@ -234,6 +234,9 @@ class Link:
         except OSError:
             pass
         self.mine.clear()
+        if self.graph is not None:
+            # A call between traces links tensors that no trace's end drops.
+            self.graph.end_trace()
 
     # -- tensors
 
