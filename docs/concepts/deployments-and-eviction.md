@@ -75,7 +75,11 @@ underestimates for a small model. The **factor** (`NDIF_DEFAULT_PADDING_FACTOR`,
 0.15) covers activation and KV-cache memory that grows with the model, which a
 constant underestimates for a large one. There is no per-request memory
 reservation beyond this padding. Both are overridable per deploy, and
-`DeploymentConfig.size_bytes` replaces the estimate outright.
+`DeploymentConfig.size_bytes` replaces the estimate outright. A deploy that
+brings back a `WARM` replica places it at the size it was placed with, whatever
+size the deploy names
+(`src/ndif/services/ray/deployments/controller/cluster/node.py` `Node.evaluate`);
+evict the model first to re-size it.
 
 The estimate depends on `dtype` and on the key's `trust_remote_code`, so the
 controller pins each config's dtype to a concrete value before evaluating: the
