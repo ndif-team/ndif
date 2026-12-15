@@ -23,6 +23,7 @@ Pure unit tests over fakes: no Ray cluster, no server, so they run anywhere.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -232,6 +233,7 @@ def queue_replica(monkeypatch):
         monkeypatch.setattr(replica_module, "model_handle", lookup)
         replica = replica_module.Replica.__new__(replica_module.Replica)
         replica.model_key, replica.replica_id = "model", "replica"
+        replica.changed = asyncio.Event()
         return replica
 
     return build
@@ -256,7 +258,14 @@ def test_queue_wait_polls_a_restarting_actor(queue_replica):
     async def ready():
         pass
 
-    handle = FakeHandle([unavailable(), ready()])
+    async def capacity():
+        return 3
 
-    asyncio.run(queue_replica(lambda model_key, replica_id: handle).wait())
+    handle = FakeHandle([unavailable(), ready()])
+    handle.capacity = SimpleNamespace(remote=capacity)
+    replica = queue_replica(lambda model_key, replica_id: handle)
+
+    asyncio.run(replica.wait())
     assert handle.calls == 2
+    # The replica dispatches as many requests at once as its actor says it runs.
+    assert replica.capacity == 3

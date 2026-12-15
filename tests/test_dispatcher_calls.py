@@ -30,8 +30,8 @@ class Replica:
     def __init__(self):
         self.kills = []
 
-    async def kill(self, message):
-        self.kills.append(message)
+    async def kill(self, request_id, message):
+        self.kills.append((request_id, message))
 
 
 class Processor:
@@ -84,7 +84,7 @@ def test_kill_interrupts_an_executing_request():
     reply = asyncio.run(dispatcher_with(a=Processor(executing={"r1": replica})).kill("r1"))
 
     assert reply["status"] == "cancelled_execution"
-    assert replica.kills == ["Request cancelled by operator."]
+    assert replica.kills == [("r1", "Request cancelled by operator.")]
 
 
 def test_kill_of_an_unknown_request_says_so():

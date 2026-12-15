@@ -3,7 +3,7 @@ title: Adding a Model Actor
 one_liner: Recipe for writing your own model actor — what to subclass, which seams of the run template are the real extension points, the contract to keep, and how the controller picks your class.
 tags: [dev, internals, ray]
 related: [docs/developing/model-actor.md, docs/developing/sandbox-internals.md, docs/developing/controller-internals.md, docs/operating/models-and-deployment.md, docs/concepts/sandbox-execution.md, docs/reference/env-vars.md, docs/developing/contributing.md]
-sources: [src/ndif/services/ray/deployments/modeling/base.py, src/ndif/services/ray/sandbox/model.py, src/ndif/services/ray/sandbox/driver.py, src/ndif/services/ray/tp/model.py, src/ndif/services/ray/deployments/controller/cluster/deployment.py, src/ndif/services/ray/deployments/controller/cluster/cluster.py, src/ndif/services/ray/deployments/controller/cluster/evaluator.py, src/ndif/services/ray/deployments/controller/controller.py, src/ndif/common/schema/controller.py, src/ndif/cli/lib/deploy.py, src/ndif/cli/lib/models.py, src/ndif/cli/lib/model_config.py]
+sources: [src/ndif/services/ray/deployments/modeling/base.py, src/ndif/services/ray/vllm/model.py, src/ndif/services/ray/sandbox/model.py, src/ndif/services/ray/sandbox/driver.py, src/ndif/services/ray/tp/model.py, src/ndif/services/ray/deployments/controller/cluster/deployment.py, src/ndif/services/ray/deployments/controller/cluster/cluster.py, src/ndif/services/ray/deployments/controller/cluster/evaluator.py, src/ndif/services/ray/deployments/controller/controller.py, src/ndif/common/schema/controller.py, src/ndif/cli/lib/deploy.py, src/ndif/cli/lib/models.py, src/ndif/cli/lib/model_config.py]
 ---
 
 # Adding a Model Actor
@@ -84,6 +84,14 @@ needs to change is in the methods it calls:
 | `cleanup()` | clear the kill switch, `kill_reason` and `execution_ident`, cancel the interleaver, put back the forwards `.source` instrumented, `synchronize` every assigned card, then `gc`/`empty_cache` | you hold per-request resources; call `super().cleanup()` |
 | `restart()` | `ray.kill(..., no_restart=False)` for a fresh CUDA context | you hold resources that would outlive the actor; release them, then `super().restart()` |
 | `commit()` | nothing | something must happen exactly between "the block built" and "the block runs" — `TPModelDeployment.commit` releases the other ranks there |
+| `capacity() -> int` | 1 | the actor runs several requests at once; the queue's `Replica` keeps that many in flight |
+| `deserialize(payload, persistent_objects, compress)` | `BackendRequestModel.deserialize` | the tracer needs something done to it as it is read |
+| `block_scope()` | nnsight's `block_scope`, which restores the source caches a block's build wrote to | requests overlap: that restore would take another request's entries |
+
+A class attribute, `RUNTIME_ENV`, is merged into the `runtime_env` the controller
+creates the actor with (`Deployment.create`), for an actor that needs its own
+Python. `VLLMModelDeployment` (`src/ndif/services/ray/vllm/model.py`) uses all
+four: see [vLLM deployments](../operating/vllm.md).
 
 > **If you call `cancel()` yourself**, mind the `reason`. Unset means "genuinely
 > cancelled": the user is told and the request stops. Pass `KILL_REASON_PREEMPTED`

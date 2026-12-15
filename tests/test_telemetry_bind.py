@@ -144,9 +144,10 @@ def test_a_request_stopped_on_a_replica_is_errored_under_it(monkeypatch, stop):
 
     monkeypatch.setattr(replica_module, "model_handle", lambda model_key, replica_id: None)
     replica = replica_module.Replica("m", REPLICA, SimpleNamespace(queue=None))
-    replica.current_request = Request()
+    replica.running["r"] = (Request(), 0.0, SimpleNamespace(cancel=lambda: None))
 
-    asyncio.run(getattr(replica, stop)("stopped"))
+    arguments = ("r", "stopped") if stop == "kill" else ("stopped",)
+    asyncio.run(getattr(replica, stop)(*arguments))
 
     assert seen == [{"replica_id": REPLICA}]
 

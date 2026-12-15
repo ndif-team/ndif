@@ -51,6 +51,7 @@ request path:
 | `ModelActor` (the default when `NDIF_MODEL_IMPORT_PATH` is unset) | in-process — this class has no fork |
 | `SandboxModelActor` (compose sets it) | in a runner process |
 | `TPModelActor` (via `NDIF_TP_MODEL_ACTOR_CLASS`) | in-process on every rank — no fork |
+| `VLLMModelActor` (an operator deploys it, see [vLLM deployments](../operating/vllm.md)) | nowhere — refused with `UntrustedOnVLLMError` |
 
 So untrusted traffic is only separated from the model when the configured
 class is the sandboxed one: `NDIF_MODEL_IMPORT_PATH` (or

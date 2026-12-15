@@ -490,12 +490,11 @@ class Processor:
                     "replica_id": replica.replica_id,
                     "ready": not replica.dropped,
                     "busy": replica.busy,
-                    "current_request_id": (
-                        replica.current_request.id
-                        if replica.current_request
-                        else None
-                    ),
-                    "current_started_at": replica.current_started_at,
+                    "capacity": replica.capacity,
+                    "running": [
+                        {"request_id": request_id, "started_at": started_at}
+                        for request_id, (_, started_at, _) in replica.running.items()
+                    ],
                 }
                 for replica in self.replicas.values()
             ],
@@ -508,9 +507,6 @@ class Processor:
     def executing_replica(self, request_id: str) -> Optional[Replica]:
         """The Replica currently running ``request_id``, or None."""
         for replica in self.replicas.values():
-            if (
-                replica.current_request is not None
-                and replica.current_request.id == request_id
-            ):
+            if request_id in replica.running:
                 return replica
         return None

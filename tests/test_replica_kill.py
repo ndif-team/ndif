@@ -56,7 +56,7 @@ class Actor:
         if request.id == "killed":
             await self.stopped.wait()
 
-    async def _cancel(self) -> None:
+    async def _cancel(self, request_id=None) -> None:
         self.cancels += 1
         if self.cancels == self.honours:
             self.stopped.set()
@@ -106,7 +106,7 @@ def test_a_kill_is_repeated_until_the_actor_honours_it(monkeypatch):
         actor, pool, replica, killed = serving(monkeypatch, honours=3)
         await until(lambda: actor.ran == ["killed"])
 
-        await replica.kill(OPERATOR)
+        await replica.kill("killed", OPERATOR)
 
         assert actor.cancels == 3
         assert killed.responses[-1] == (Status.ERROR, OPERATOR)
@@ -122,12 +122,12 @@ def test_a_kill_the_actor_never_honours_keeps_the_replica(monkeypatch):
         actor, pool, replica, killed = serving(monkeypatch, honours=None)
         await until(lambda: actor.ran == ["killed"])
 
-        await replica.kill(OPERATOR)
+        await replica.kill("killed", OPERATOR)
 
         # It stopped asking, and left the worker waiting on the block.
         assert actor.cancels == 50
         assert [status for status, _ in killed.responses].count(Status.ERROR) == 1
-        assert pool.replicas == {"r1": replica} and replica.current_request is killed
+        assert pool.replicas == {"r1": replica} and replica.running["killed"][0] is killed
         # When the block does return, the replica serves on.
         actor.stopped.set()
         await until(lambda: actor.ran == ["killed", "next"])

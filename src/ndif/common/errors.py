@@ -85,3 +85,18 @@ class UntrustedOnCPUError(RequestError):
             "access need a model on a GPU. Ask the maintainers of this NDIF "
             "server for a GPU deployment of the model, or for trusted access."
         )
+
+
+class UntrustedOnVLLMError(RequestError):
+    """An untrusted request reached a model served by vLLM.
+
+    A block's interventions run inside the engine's process, next to the weights
+    and to every other request's activations, and there is no runner for them.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This model is served by vLLM, which runs a request's code inside "
+            "the engine. That needs trusted access; ask the maintainers of "
+            "this NDIF server for it."
+        )

@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Dict, Optional, Tuple
 
 from ray.exceptions import ActorDiedError, ActorUnavailableError
 
@@ -92,8 +92,13 @@ class Replica:
 
         self.task: Optional[asyncio.Task] = None
 
-        self.current_request: Optional[BackendRequestModel] = None
-        self.current_started_at: Optional[float] = None
+        # How many requests the actor runs at once. `wait` reads it from the actor.
+        self.capacity = 1
+        # The requests sent to the actor and not yet answered, by id, each with
+        # when it was sent and the task dispatching it.
+        self.running: Dict[str, Tuple[BackendRequestModel, float, asyncio.Task]] = {}
+        # Set when a request finishes or `capacity` changes (see `room`).
+        self.changed = asyncio.Event()
 
     @property
     def dropped(self) -> bool:
@@ -103,7 +108,7 @@ class Replica:
     @property
     def busy(self) -> bool:
         """Whether the replica is currently executing a request."""
-        return self.current_request is not None
+        return bool(self.running)
 
     @classmethod
     async def provision(cls, model_key: MODEL_KEY, processor: "Processor") -> "Replica":
@@ -171,6 +176,8 @@ class Replica:
             try:
                 handle = model_handle(self.model_key, self.replica_id)
                 await handle.__ray_ready__.remote()
+                self.capacity = await handle.capacity.remote()
+                self.changed.set()
                 return
             except ActorUnavailableError:
                 await asyncio.sleep(1)
@@ -179,22 +186,32 @@ class Replica:
         """Spawn the worker task pulling from the shared queue."""
         self.task = asyncio.create_task(self.worker())
 
-    async def worker(self) -> None:
-        """Pull requests and dispatch them until dropped.
+    async def room(self) -> None:
+        """Wait until the actor can take another request."""
+        while len(self.running) >= self.capacity:
+            self.changed.clear()
+            await self.changed.wait()
 
-        On an eviction ``dispatch`` sets ``self.task = None`` (having handed the
-        in-flight request back to the front of the queue), so the loop condition
-        flips and the worker falls out. However it exits, the ``finally`` drops
+    async def worker(self) -> None:
+        """Pull requests and dispatch them, ``capacity`` at once, until dropped.
+
+        Each dispatch is a task of its own. On an eviction ``dispatch`` sets
+        ``self.task = None`` (having handed its request back to the front of the
+        queue) and cancels this task. However it exits, the ``finally`` drops
         this replica from the pool and asks the Processor to re-provision if
         requests are still waiting.
         """
         try:
             while not self.dropped:
                 request = await self.queue.get()
+                # No await before the request is in `running`: a worker
+                # cancelled in between would lose it. The task keeps the binding.
+                with bind(replica_id=self.replica_id, **request.identity):
+                    task = asyncio.create_task(self.dispatch(request))
+                self.running[request.id] = (request, time.time(), task)
                 # Everyone still queued has moved up a place.
                 await self.processor.reply()
-                with bind(replica_id=self.replica_id, **request.identity):
-                    await self.dispatch(request)
+                await self.room()
         finally:
             self.processor.replicas.pop(self.replica_id, None)
             if not self.processor.queue.empty():
@@ -218,7 +235,7 @@ class Replica:
 
         On an eviction the in-flight request is handed back to the *front* of
         the Processor's queue (``enqueue(prepend=True)``) and this replica is
-        dropped (``self.task = None``) so the worker loop exits. A
+        dropped (``self.task = None``, and the worker cancelled). A
         ``CancelledError`` (deliberate cancel) errors the request and re-raises.
         Other exceptions error the request, and the worker keeps serving.
 
@@ -226,8 +243,10 @@ class Replica:
         without reaching the actor; one the actor ran to its end is charged the
         time it took.
         """
-        self.current_request = request
-        self.current_started_at = time.time()
+        # The worker's entry, or this one when called without a worker.
+        started_at = self.running.setdefault(
+            request.id, (request, time.time(), asyncio.current_task())
+        )[1]
 
         try:
             refusal = await runtime_limit.refusal(request.email, request.tags)
@@ -245,7 +264,7 @@ class Replica:
             await handle.run.remote(request)
 
             await runtime_limit.charge(
-                request.email, request.tags, time.time() - self.current_started_at
+                request.email, request.tags, time.time() - started_at
             )
 
         except asyncio.CancelledError:
@@ -265,7 +284,7 @@ class Replica:
                 level=logging.WARNING,
                 stage="running",
                 error_type="cancelled",
-                exec_ms=elapsed_ms(self.current_started_at),
+                exec_ms=elapsed_ms(started_at),
             )
             raise
 
@@ -275,7 +294,7 @@ class Replica:
                 # CPU cache). Drop this replica (task -> None ends the worker
                 # loop) and hand the in-flight request back to the front of the
                 # queue for a sibling or a freshly re-provisioned replica.
-                self.task = None
+                worker, self.task = self.task, None
                 await self.processor.enqueue(request, prepend=True)
                 event(
                     logger,
@@ -284,8 +303,10 @@ class Replica:
                     level=logging.WARNING,
                     stage="running",
                     error_type=f"evicted:{error_type_name(e)}",
-                    exec_ms=elapsed_ms(self.current_started_at),
+                    exec_ms=elapsed_ms(started_at),
                 )
+                if worker is not None:
+                    worker.cancel()
                 return
             await request.arespond(
                 Status.ERROR,
@@ -299,7 +320,7 @@ class Replica:
                 exc_info=True,
                 stage="running",
                 error_type=error_type_name(e),
-                exec_ms=elapsed_ms(self.current_started_at),
+                exec_ms=elapsed_ms(started_at),
             )
 
             if isinstance(e, ActorUnavailableError):
@@ -315,6 +336,9 @@ class Replica:
                 # and a deliberate cancel still unwinds us because CancelledError
                 # propagates through ``wait``.
                 restart_started = time.time()
+                # Nothing more is sent until the actor is back: `wait` reads
+                # its capacity again.
+                self.capacity = 0
                 await self.wait()
                 event(
                     logger,
@@ -327,20 +351,19 @@ class Replica:
                 )
 
         finally:
-            self.current_request = None
-            self.current_started_at = None
+            self.running.pop(request.id, None)
+            self.changed.set()
 
     async def cancel(self, message: Optional[str] = None) -> None:
         """Cancel the worker task, erroring any in-flight request.
 
         Idempotent. The worker's ``finally`` runs even under cancellation, so
-        the Processor still sees this replica drop itself. If a request is in
-        flight, error it here — a teardown only notifies *queued* requests via
-        ``Processor.reply``; the running one would otherwise hang. Only the
-        dispatch is cancelled: a live actor runs the block to completion.
+        the Processor still sees this replica drop itself. If requests are in
+        flight, error them here — a teardown only notifies *queued* requests via
+        ``Processor.reply``; the running ones would otherwise hang. Only the
+        dispatches are cancelled: a live actor runs the blocks to completion.
         """
-        request = self.current_request
-        if request is not None:
+        for request, _, task in list(self.running.values()):
             with bind(replica_id=self.replica_id):
                 await request.arespond(
                     Status.ERROR,
@@ -348,12 +371,13 @@ class Replica:
                     or "Replica was evicted while processing your request. "
                     "Sorry for the inconvenience. Please try again later.",
                 )
+            task.cancel()
 
         if self.task is not None and not self.task.done():
             self.task.cancel()
 
-    async def kill(self, message: str) -> None:
-        """Stop the in-flight request on the actor (``ndif kill``).
+    async def kill(self, request_id: str, message: str) -> None:
+        """Stop an in-flight request on the actor (``ndif kill``).
 
         Errors the request to its user, then asks the actor to stop it. The
         worker is left alone, so the replica stays in the pool. The actor
@@ -362,21 +386,23 @@ class Replica:
         stopped the request after a few seconds this stops asking, and the
         replica takes its next request whenever the actor does return.
         """
-        request = self.current_request
-        if request is None:
+        if request_id not in self.running:
             return
+        request = self.running[request_id][0]
         with bind(replica_id=self.replica_id):
             await request.arespond(Status.ERROR, message)
 
-        # The caller matched current_request a moment ago, so the actor's
-        # in-flight request is overwhelmingly this one; the race we accept is
-        # that it finished in between and the next one is cancelled.
+        # An actor that runs one request at a time cancels whichever is in
+        # flight: the race we accept is that this one finished in between and
+        # the next one is cancelled.
         for _ in range(50):
-            if self.current_request is not request:
+            if request_id not in self.running:
                 return
             try:
                 handle = model_handle(self.model_key, self.replica_id)
-                await asyncio.wait_for(handle.cancel.remote(), 5)
+                await asyncio.wait_for(
+                    handle.cancel.remote(request_id=request_id), 5
+                )
             except Exception as e:
                 event(
                     logger,

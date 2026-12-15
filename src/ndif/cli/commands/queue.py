@@ -97,11 +97,9 @@ def _print_processor(p: dict) -> None:
     click.echo(f"    Queue depth: {p.get('queue_size', 0)}")
 
     for r in replicas:
-        if r.get("busy") and r.get("current_request_id"):
-            dur = ""
-            if r.get("current_started_at"):
-                dur = f" (for {timedelta(seconds=int(time.time() - r['current_started_at']))})"
-            click.echo(f"    ⚙ [{r['replica_id']}] executing {r['current_request_id']}{dur}")
+        for running in r.get("running", []):
+            dur = f" (for {timedelta(seconds=int(time.time() - running['started_at']))})"
+            click.echo(f"    ⚙ [{r['replica_id']}] executing {running['request_id']}{dur}")
 
     request_ids = p.get("request_ids", [])
     if request_ids:

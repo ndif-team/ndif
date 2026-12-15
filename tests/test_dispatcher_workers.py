@@ -176,7 +176,10 @@ def processor(model_key, busy, queue_size):
     """A stand-in Processor with one replica per entry of ``busy``."""
     return SimpleNamespace(
         model_key=model_key,
-        replicas={i: SimpleNamespace(busy=b) for i, b in enumerate(busy)},
+        replicas={
+            i: SimpleNamespace(running={"r": None} if b else {})
+            for i, b in enumerate(busy)
+        },
         queue=SimpleNamespace(qsize=lambda: queue_size),
     )
 

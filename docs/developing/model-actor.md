@@ -332,7 +332,7 @@ signs with `public_client`). Default expiry: one hour. The cap itself is
 ## Batching
 
 The actor does **no cross-request batching** and serves one request at a time:
-`Replica.dispatch` awaits `run.remote(request)` before pulling the next, and
+its `capacity()` is 1, so `Replica.worker` waits for one dispatch before pulling the next, and
 per-request actor state (`execution_ident`, `kill_switch`) is single-slot, so
 overlapping `run()`s would collide. Batching happens *inside* one request — nnsight's
 `Batcher` combines a trace's invokes into one forward pass — and
