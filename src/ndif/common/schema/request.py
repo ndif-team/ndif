@@ -89,8 +89,15 @@ class BackendRequestModel(RequestModel):
 
     @property
     def trusted(self) -> bool:
-        """Runs in-process, next to the weights, instead of in a sandbox runner."""
+        """A pickled trace runs in-process, next to the weights, instead of in a
+        sandbox runner, unless ``NDIF_ALLOW_TRUSTED_PICKLE=0`` (see the sandbox
+        deployment's ``_runs_in_process``)."""
         return "trusted" in self.tags
+
+    @property
+    def is_program(self) -> bool:
+        """A verified ProgramIR frame rather than a pickled Python trace."""
+        return self.format == "program_ir"
 
     @property
     def trust_remote_code(self) -> bool:

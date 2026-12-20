@@ -312,6 +312,7 @@ class TestStandDownProtocol:
         deployment.group = group
         deployment.committed = False
         deployment.rank_zero_raised = False
+        deployment.rank_zero_error = None  # set in __init__, which __new__ skips
         deployment.stood_down = True
         deployment.abort = _NullAbort()
         return deployment
@@ -406,6 +407,8 @@ def _request():
         payload = b""
         compress = False
         env = {}
+        format = "pickle"  # BackendRequestModel's default
+        is_program = False
 
     return Request()
 

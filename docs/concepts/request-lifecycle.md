@@ -29,8 +29,11 @@ Three facts frame the whole design:
    blocks run *in the model actor process*, next to the weights, and untrusted
    blocks run in a separate runner process driven over a Unix socket; the
    default `ModelActor` class runs every block in-process. **With auth off — no
-   `NDIF_POSTGRES_URL` — unspecified `tags` default to `{"trusted"}`.** The full
-   story is in [Auth and Limits](auth-and-limits.md).
+   `NDIF_POSTGRES_URL` — unspecified `tags` default to `{"trusted"}`.** A
+   `format="program_ir"` request is the exception: it carries no Python, is
+   verified by the model actor before it runs, and runs in-process whoever sent
+   it. The full story is
+   in [Auth and Limits](auth-and-limits.md).
 
 ## The path
 

@@ -89,6 +89,7 @@ actors placed on any node.
 | `NDIF_OBJECT_STORE_ACCESS_KEY` / `_SECRET_KEY` | `rustfsadmin` / `rustfsadmin` | Real credentials, or both empty to use boto3's own chain (on AWS, the instance/task role). |
 | `NDIF_POSTGRES_URL` | *(empty)* | Empty ⇒ no auth: client-supplied `tags` are honored and unspecified ones default to `{"trusted"}`. See below. |
 | `NDIF_MODEL_IMPORT_PATH` | in-process `ModelActor` in code; compose sets `NDIF_DEFAULT_MODEL_ACTOR_CLASS` to `SandboxModelActor` | Decides whether an untrusted request gets a separate runner process at all. See below. |
+| `NDIF_ALLOW_TRUSTED_PICKLE` | `1` | Anything but `1`/`true`/`yes`/`on` sends every pickled trace on `SandboxModelActor` to a runner, trusted or not; only verified `program_ir` requests then run in-process. See [Auth and Limits](../concepts/auth-and-limits.md#verified-programs). |
 | `NDIF_API_URL` | `http://localhost:8001` | Where the CLI (`env`, `doctor`, `info`) and the dashboard's report cron reach the API. Compose sets `http://api:8001` on `dashboard`. |
 | `NDIF_DASHBOARD_DEV_MODE` | `false` in code, **`true` in compose** | `true` disables the dashboard login entirely. |
 | `NDIF_DASHBOARD_SESSION_SECRET` | `change-me-please-this-is-not-secure` | Anyone with the default can forge a session cookie. |

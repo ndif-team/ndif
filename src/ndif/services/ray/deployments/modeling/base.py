@@ -38,7 +38,14 @@ from .....common.providers.ray import CachedActorError
 from .....common.schema.request import BackendRequestModel
 from .....common.telemetry import bind, elapsed_ms, event
 from .....common.types import MODEL_KEY, REPLICA_ID
-from .nns import clear_sources, execute_traced_block, prepare_traced_block
+from .nns import (
+    DEVICE_FAULTS,
+    clear_sources,
+    execute_program_block,
+    execute_traced_block,
+    prepare_program_block,
+    prepare_traced_block,
+)
 from .util import (
     LogStream,
     build_max_memory,
@@ -105,6 +112,8 @@ class BaseModelDeployment:
         self.dtype = resolve_dtype(dtype)
         self.model = None
         self.cached = False
+        # Schemas and verified IR hashes for program requests (prepare_program_block).
+        self._program_cache: dict = {}
 
         self.kill_switch = asyncio.Event()
         # Explicit: re-queues go to the front, so a re-queued cancel re-runs forever.
@@ -177,6 +186,8 @@ class BaseModelDeployment:
         await self.cancel(KILL_REASON_PREEMPTED)
 
         self.model._module.to("cpu")
+        # Keyed by the placement just left; nothing will hit it again.
+        self._program_cache.clear()
 
         torch.cuda.synchronize()
         gc.collect()
@@ -280,8 +291,12 @@ class BaseModelDeployment:
                         )
                         # The future holds the result too; drop both before the upload.
                         data = job = done = None
-                        pickled = bool(request.session_id) and (
-                            len(blob) <= ObjectStoreProvider.max_socket_result_bytes
+                        # A program's result never rides inline: that response is
+                        # torch.save'd, and its client would torch.load it.
+                        pickled = (
+                            bool(request.session_id)
+                            and not getattr(request, "is_program", False)
+                            and len(blob) <= ObjectStoreProvider.max_socket_result_bytes
                         )
                         result = blob if pickled else await asyncio.to_thread(
                             self.upload_bytes, request, blob
@@ -312,7 +327,7 @@ class BaseModelDeployment:
                         status, cause = "preempted", exception
                     else:
                         status, error = "error", exception
-                        message = self.format_error(exception)
+                        message = self.format_error(exception, request)
 
                 if status != "completed":
                     exec_ms, per_device = elapsed_ms(exec_started), gpu_peaks(baselines)
@@ -334,15 +349,24 @@ class BaseModelDeployment:
                 job = done = pending = error = cause = None
                 try:
                     self.cleanup()
-                except torch.AcceleratorError:
+                except DEVICE_FAULTS:  # a sticky device fault: only a fresh CUDA context recovers
                     self.restart()
 
     def execute(self, request: "BackendRequestModel") -> "tuple[bytes, float]":
         """Worker-thread body: deserialize, run the block, torch.save the result.
 
-        Autocast is thread-local, so ``execute_traced_block`` enters it on this thread.
+        A program request is decoded and verified instead, and its result is a
+        msgpack frame: no pickle either way. Autocast is thread-local, so
+        ``execute_traced_block`` / ``execute_program_block`` enter it on this thread.
         """
         self.execution_ident = threading.current_thread().ident
+
+        if request.is_program:
+            prepared, deserialize_ms = prepare_program_block(
+                self.model, request.payload, request.compress, self._program_cache
+            )
+            self.commit()
+            return execute_program_block(self.model, prepared, self.dtype), deserialize_ms
 
         # BackendRequestModel's override, not nnsight's: it classifies every way this
         # can fail into a caller-facing RequestError, so there is nothing to catch here.
@@ -386,14 +410,30 @@ class BaseModelDeployment:
 
     def interrupt(self) -> None:
         """Interrupt the in-flight execution thread (best-effort; see kill_thread)."""
+        thread = next(
+            (t for t in threading.enumerate() if t.ident == self.execution_ident),
+            None,
+        )
         kill_thread(self.execution_ident)
+        if thread is not None:
+            thread.join(timeout=5.0)
 
-    def format_error(self, exception: BaseException) -> str:
-        """Format an execution failure for the client."""
+    def format_error(
+        self, exception: BaseException, request: "Optional[BackendRequestModel]" = None
+    ) -> str:
+        """Format an execution failure for the client.
+
+        ``request`` is the failed request, when known: a program's failure (an
+        out-of-memory error, say) is reported as its type and message, since a
+        program has no frames of the user's and the traceback would show only the
+        server's.
+        """
         # A rejected request (unreadable payload, architecture mismatch) has no
         # user frames to show — report the sentence it already carries.
         if isinstance(exception, RequestError):
             return str(exception)
+        if request is not None and getattr(request, "is_program", False):
+            return f"{type(exception).__name__}: {exception}"
 
         tb = clean_traceback(exception.__traceback__)
         tb = filter_traceback(tb, lambda frame: frame.f_code.co_filename != __file__)

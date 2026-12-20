@@ -103,6 +103,17 @@ PREPARE  ->  every shard deserializes the block and answers READY or ERROR
 GO       ->  every rank runs it, and the shards answer DONE or ERROR
 ```
 
+`PREPARE` carries the request's `format` last (a five-field message means
+`"pickle"`). A shard given `"program_ir"` decodes and verifies the program
+(`prepare_program_block`) instead of unpickling, with a schema and verified-IR
+cache it keeps across requests as rank 0 keeps its own, and runs it with
+`execute_program_block`. The program executor reaches each site through
+nnsight's module controller, inside transformers' TP wrapper, so a sharded site
+is gathered by `TPFragments` exactly as it is for a trace; every rank runs the
+same verified program, so every rank makes the same gathers. A verification
+failure is phase 1's: the shard answers `ERROR`, rank 0 raises before `GO`, and
+`SKIP` brings every shard back to `IDLE`.
+
 The split exists because **deserialization is where a request most often dies**
 (version drift between the client's block and the server's tree) and it is the
 last point before any collective. So the shards prove they can build the block

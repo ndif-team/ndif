@@ -52,16 +52,19 @@ lifecycle.
 
 ## The first branch: trusted vs untrusted
 
-`BackendRequestModel.trusted` (`src/ndif/common/schema/request.py`; `"trusted"
-in request.tags`) decides whether the sandbox runs at all:
+`_runs_in_process` (`src/ndif/services/ray/sandbox/model.py`) decides whether the
+sandbox runs at all, from the request's format, `BackendRequestModel.trusted`
+(`src/ndif/common/schema/request.py`; `"trusted" in request.tags`) and
+`ALLOW_TRUSTED_PICKLE` (`NDIF_ALLOW_TRUSTED_PICKLE`, default `1`):
 
-| `request.trusted` | Path | Where the block runs |
+| Request | Path | Where it runs |
 |---|---|---|
-| `True` | `SandboxModelDeployment.execute` defers to `BaseModelDeployment.execute` | in the model actor process, next to the weights — no runner, no socket |
-| `False` | `execute` calls `SandboxModelDeployment.run_in_runner` | in a separate runner process |
+| `format="program_ir"`, any tags | `SandboxModelDeployment.execute` defers to `BaseModelDeployment.execute`, which verifies it first (`prepare_program_block`) | in the model actor process — no runner, no socket, CPU models included |
+| pickled trace, `trusted`, `ALLOW_TRUSTED_PICKLE` | `SandboxModelDeployment.execute` defers to `BaseModelDeployment.execute` | in the model actor process, next to the weights — no runner, no socket |
+| any other pickled trace | `execute` calls `SandboxModelDeployment.run_in_runner` | in a separate runner process |
 
-`SandboxModelDeployment.execution_scope` forks the same way: trusted reuses the base's
-stdout/stderr capture, untrusted gets a `nullcontext` because its output arrives as
+`SandboxModelDeployment.execution_scope` forks the same way: in-process reuses the base's
+stdout/stderr capture, a runner gets a `nullcontext` because its output arrives as
 `Print` messages. How the tags are stamped (the key's user_tags plus its user's
 with auth on; client-supplied tags honored and unspecified ones defaulting to `{"trusted"}`
 with auth off) lives in [Auth and limits](../concepts/auth-and-limits.md).

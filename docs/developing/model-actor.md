@@ -156,6 +156,12 @@ a client-supplied `tags: []` is honored** (`src/ndif/services/api/auth.py`
   **process** and drives the model over a socket. This is process separation, not a
   security boundary: the runner is an ordinary OS process with no hardening.
   Everything in `run()` around `execute` is the same code either way.
+- **A program** (`format="program_ir"`) takes neither fork: it runs in the actor
+  process for any caller, after `prepare_program_block`
+  (`src/ndif/services/ray/deployments/modeling/nns.py`) decodes it without
+  unpickling and verifies it. `NDIF_ALLOW_TRUSTED_PICKLE=0` sends trusted
+  pickled traces to a runner as well
+  ([Auth and Limits](../concepts/auth-and-limits.md#verified-programs)).
 
 ## One request, inside the actor
 

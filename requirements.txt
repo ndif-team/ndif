@@ -51,6 +51,8 @@ pyyaml==6.0.2
 # Request payloads arrive zstd-compressed (nnsight compresses by default); the
 # model actor needs this to decompress them.
 zstandard==0.25.0
+# Program requests (`format="program_ir"`) travel as msgspec.msgpack frames.
+msgspec==0.22.0
 
 # API service
 fastapi==0.138.1

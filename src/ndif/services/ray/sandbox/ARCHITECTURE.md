@@ -80,13 +80,16 @@ across a process boundary.
    the execution timeout and a cancel signal** (`kill_switch`), emits
    metrics/event logs, and does `cleanup`/`restart` plus the `COMPLETED`/`ERROR`
    responses. The sandbox overrides only the hooks that differ:
-   - `execute(request)`, the worker-thread body: if `request.trusted` it defers to
-     the base (in-process, no sandbox); otherwise it drives a fresh runner (below).
+   - `execute(request)`, the worker-thread body: if `_runs_in_process(request)`
+     (`request.is_program`, or `request.trusted` when `NDIF_ALLOW_TRUSTED_PICKLE`
+     is enabled) it defers to the base (in-process, no sandbox); otherwise it
+     drives a fresh runner (below).
    - `interrupt` (also `stop()` the runner), `format_error` (`RunnerError` → its
      pre-formatted text), `error_name` (`RunnerError` → the terminal exception's
      class name it carries, so telemetry records the real type on both paths,
      #280), `cleanup` (discard the runner too), `execution_scope`
-     (nothing: `Print` messages, not host stdout).
+     (base stdout/stderr capture when `_runs_in_process(request)` holds; nothing
+     for a runner, which sends `Print` messages).
 
    On timeout/cancel the template calls `interrupt()`, which stops the runner
    (closing the socket unblocks the host thread parked on `recv`) and then has

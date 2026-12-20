@@ -20,10 +20,12 @@ flag and the `trust_remote_code` tag; other pages link here.
 ingress by `validate_request` (`src/ndif/services/api/auth.py`). It decides two
 things:
 
-1. **Where the block runs.** On a sandbox actor class, a trusted block runs
-   *inside the model actor process*, next to the weights; an untrusted one runs
-   in a separate runner process driven over a Unix socket
-   ([Sandbox Execution](sandbox-execution.md)).
+1. **Where a pickled trace runs.** On a sandbox actor class, a trusted trace
+   runs *inside the model actor process*, next to the weights; an untrusted one
+   runs in a separate runner process driven over a Unix socket
+   ([Sandbox Execution](sandbox-execution.md)). `NDIF_ALLOW_TRUSTED_PICKLE=0`
+   withdraws the first half: every trace goes to a runner. A verified program
+   is outside this flag entirely ([below](#verified-programs)).
 2. **Whether it may deploy a model that runs its own repo code.** `trusted`
    implies the [`trust_remote_code`](#trust_remote_code) permission.
 
@@ -60,9 +62,36 @@ it. Tensor parallelism has no sandbox: `ndif.services.ray.tp.model.TPModelActor`
 is the only tensor-parallel actor, and it runs every request in process, trusted
 or not.
 
-A sandboxed model has to be on a GPU. An untrusted request to a model that is
+A sandboxed model has to be on a GPU. An untrusted trace to a model that is
 not on a GPU fails with `UntrustedOnCPUError` (`src/ndif/common/errors.py`),
 raised by `SandboxModelDeployment.run_in_runner`.
+
+### Verified programs
+
+A request with `format="program_ir"` (nnsight's `model.run_program(...,
+remote=True)`) runs in the model actor process on `ModelActor` and
+`SandboxModelActor`, for any caller, tagged or not, and on a model on the CPU.
+On `TPModelActor` every rank decodes, verifies and runs it; a sharded site is
+gathered by nnsight's tensor-parallel support as it is for a trace (see
+`src/ndif/services/ray/tp/ARCHITECTURE.md`). A program carries no Python: its
+payload is a msgpack frame of IR, inputs, bindings and uploaded-module weights,
+decoded without `pickle` or `torch.load`. Before anything touches the model,
+`prepare_program_block` (`src/ndif/services/ray/deployments/modeling/nns.py`)
+checks it against this model's schema: `verify_program` on the IR,
+`verify_module_ir` on each uploaded module, `validate_request_bindings` on each
+request's bindings. A refusal is a `RequestError` sentence, not a traceback:
+`PayloadError` for an unreadable frame or a hash that does not match its
+content, `ArchitectureMismatchError` for a site this model does not have, and
+`ProgramVerificationError` for a broken verifier rule, a bad binding, or an
+input the executor refuses once tokenized (a token id outside the vocabulary).
+The verified-IR cache is keyed by a digest of the IR's msgpack encoding, never
+by the client's `ir_hash`. The result goes back as a msgpack frame, always through the object store, because
+the inline socket route pickles its response.
+
+So `NDIF_ALLOW_TRUSTED_PICKLE=0` (`src/ndif/services/ray/sandbox/model.py`
+`ALLOW_TRUSTED_PICKLE`, default `1`) leaves verified programs as the only
+request code that runs next to the weights on `SandboxModelActor`. It does not
+change `ModelActor` or `TPModelActor`, which have no runner to send a trace to.
 
 **What the untrusted path cannot do.** The runner holds a weightless meta model,
 so a block on the untrusted path:
