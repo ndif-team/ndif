@@ -21,6 +21,7 @@ import threading
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import ray
+import torch
 
 from nnsight.schema.response import Status
 
@@ -112,8 +113,20 @@ class SandboxModelDeployment(BaseModelDeployment):
             # adapter), which the ids in the payload are about to be resolved
             # against. The base applied the same dict to this actor's model
             # moments ago.
+            #
+            # The memory limit is what the budget leaves after the weights, the
+            # room a trusted block has for its own tensors and the forward's.
             link.send(
-                Payload(request.payload, request.compress, str(self.dtype), request.env)
+                Payload(
+                    request.payload,
+                    request.compress,
+                    str(self.dtype),
+                    request.env,
+                    {
+                        gpu_id: budget - torch.cuda.memory_allocated(gpu_id)
+                        for gpu_id, budget in self.gpu_mem_bytes_by_id.items()
+                    },
+                )
             )
             driver = SandboxDriver(
                 self.model,

@@ -28,6 +28,7 @@ import threading
 import time
 import traceback
 
+from ..deployments.modeling.util import set_process_limits
 from . import adapters, execute, meta
 from .messages import Payload, Print
 from .wire import Link, recv_frame, send_frame
@@ -224,6 +225,7 @@ class Runner:
             # `spawn` probes the socket to learn this process is up, by
             # connecting and closing again.
             return
+        set_process_limits(payload.gpu_mem_bytes_by_id)
         adapters.serve(link)
         with contextlib.redirect_stdout(Writer(link)):
             with contextlib.redirect_stderr(Writer(link)):

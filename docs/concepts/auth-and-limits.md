@@ -296,7 +296,7 @@ next request.
 | Queue depth | — | — | **no** — unbounded |
 | Replicas per model | `NDIF_AUTOSCALING_MAX_REPLICAS` | 3 | yes |
 | Per-request execution time | `NDIF_DEFAULT_EXECUTION_TIMEOUT_SECONDS` | unset (no cap) | only if you set it; see above for what the interrupt does |
-| Per-actor GPU memory | controller's allocation, applied as `max_memory` + a per-process cap | per model | yes, for the actor process; a runner process is outside it |
+| Per-actor GPU memory | controller's allocation, applied as `max_memory` + a per-process cap | per model | yes; a runner process gets a cap of its own, what the allocation leaves after the weights |
 | HTTP worker timeout | `NDIF_API_TIMEOUT` | 120 | yes — gunicorn, bounds the HTTP handler, not the job |
 
 ## Related

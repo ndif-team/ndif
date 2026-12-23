@@ -27,8 +27,8 @@ Imports nothing from nnsight or torch, so a test can script either end.
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
-from typing import Any, Optional
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional
 
 # ------------------------------------------------------------------ host -> runner
 
@@ -39,13 +39,15 @@ class Payload:
 
     ``dtype`` is the model's, sent because the runner has no loaded model to ask.
     ``env`` is the request's environment, applied to the runner's meta model so
-    its tree matches the host's.
+    its tree matches the host's. ``gpu_mem_bytes_by_id`` is how much of each card
+    the runner may allocate.
     """
 
     blob: bytes
     compress: bool
     dtype: str
     env: Optional[dict] = None
+    gpu_mem_bytes_by_id: Dict[int, int] = field(default_factory=dict)
 
 
 @dataclass
