@@ -525,7 +525,9 @@ every envoy shares.
   gradient that would have to reach a read as it was before a later in-place
   edit of it (`EDITED`). Inside a backward block, `.grad` is served for tensors
   the model has, read from it or given to it.
-- **Runner GPU memory is not capped.**
+- **A runner's GPU memory is capped but not booked.** It may allocate what the
+  model's budget leaves on each card after the weights, on top of that budget,
+  so a card booked full can still run out.
 - **exec_ms spans the whole run.** `ExecutionTimeMetric` / `GPUMemMetric` /
   `RequestResponseSizeMetric`, the structured `event()` logs, and the
   `deserialize_ms` / `upload_ms` split are all emitted. `exec_ms` covers the

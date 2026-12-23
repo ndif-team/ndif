@@ -41,6 +41,7 @@ def deployment_for(model):
     deployment.model = model
     deployment.dtype = torch.float32
     deployment.model_key = model.to_model_key()
+    deployment.gpu_mem_bytes_by_id = {}
     deployment.open_pool(pool_size=1)
     return deployment
 
@@ -80,6 +81,26 @@ def test_a_request_runs_through_the_pool_and_its_prints_reach_the_client(model):
     assert torch.allclose(saved["hidden"], local)
     assert deserialize_ms is not None
     assert (Status.LOG, "from the block") in responses
+
+
+def test_a_runner_may_allocate_what_the_weights_leave_of_the_budget(model):
+    from ndif.services.ray.sandbox.driver import RunnerError
+
+    capture = Capture()
+    with model.trace(PROMPT, backend=capture):
+        fits = torch.empty(3 * 2**28, dtype=torch.uint8, device="cuda")
+        torch.empty(2**31, dtype=torch.uint8, device="cuda")
+
+    deployment = deployment_for(model)
+    deployment.gpu_mem_bytes_by_id = {0: torch.cuda.memory_allocated(0) + 2**30}
+    try:
+        with pytest.raises(
+            RunnerError, match=r"Tried to allocate 2\.00 GiB.* 1024\.00 MiB allowed"
+        ):
+            deployment.run_in_runner(request_for(capture.blob, []))
+    finally:
+        deployment.discard_sandbox()
+        deployment.close()
 
 
 def cut_short(model, monkeypatch):
