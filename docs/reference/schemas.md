@@ -176,7 +176,7 @@ JSON. `MODEL_KEY`, `REPLICA_ID` and `NODE_ID` are `str` aliases from
 | `replicas` | `int` | `1` | **Additive** — how many *new* replicas to place. Shrink with evict. |
 | `size_bytes` | `Optional[int]` | `None` | The weights in bytes, measured rather than estimated. Skips the Hub round-trip, so a deploy works with the Hub unreachable. Padding still applies. |
 | `padding_factor` | `Optional[float]` | `None` | Multiplicative slack; overrides `NDIF_DEFAULT_PADDING_FACTOR`. |
-| `padding_bias` | `Optional[int]` | `None` | Additive slack for per-process overhead (CUDA context, NCCL buffers, the runner pool); overrides `NDIF_DEFAULT_PADDING_BIAS`. |
+| `padding_bias` | `Optional[int]` | `None` | Additive slack for per-process overhead (NCCL buffers, the runner pool); overrides `NDIF_DEFAULT_PADDING_BIAS`. |
 | `gpus` | `Optional[int]` | `None` | Place on **exactly** this many GPUs. A count no tensor-parallel degree divides is refused. |
 | `max_tp` | `Optional[int]` | `None` | Cap (or supply) the largest tensor-parallel degree; **`0` forces no tensor parallelism**. Inert unless `NDIF_TP_MODEL_ACTOR_CLASS` is set. |
 | `execution_timeout_seconds` | `Optional[float]` | `None` | Per-request timeout; `None` uses the controller default. |

@@ -52,8 +52,8 @@ padded = ceil(base + base * padding_factor + padding_bias)
 | dtype | `NDIF_DEFAULT_DTYPE` | `bfloat16` | `--dtype`, `dtype:` |
 | base size | — | the estimate | `--size-bytes`, `size_bytes:` (measured weights; padding still applies) |
 
-The padding is all the room activations, KV cache, CUDA workspaces and the CUDA
-context get. A 7B model in bf16 is ~14 GB of weights, so the ledger reserves
+The padding is all the room activations, KV cache and CUDA workspaces
+get. A 7B model in bf16 is ~14 GB of weights, so the ledger reserves
 about 14 × 1.15 + 0.5 ≈ 16.6 GB.
 
 The controller pins a concrete dtype onto every deploy before sizing it, so the
@@ -73,7 +73,7 @@ Per node, `Node.evaluate`
 (`src/ndif/services/ray/deployments/controller/cluster/node.py` `Node.evaluate`):
 
 1. **GPU count.** A deploy that set `gpus` gets exactly that many. Otherwise
-   `ceil(padded / per_gpu_memory)`. When tensor parallelism is on
+   `ceil(padded / (per_gpu_memory - context))`. When tensor parallelism is on
    (`NDIF_TP_MODEL_ACTOR_CLASS` set) and the model shards, a multi-GPU count is
    rounded **up** to the smallest degree the model divides into — a model needing
    3 cards that shards 8 ways takes 4
@@ -235,7 +235,7 @@ In order of preference:
 2. **Unpinned models nobody is using.** `ndif queue` shows queue depth and the
    executing request per model; a HOT model absent from it, or with an empty
    queue and nothing executing, is idle right now.
-3. **WARM replicas.** They hold no GPU memory, but they fill the node's CPU cache
+3. **WARM replicas.** They hold only CUDA contexts, but they fill the node's CPU cache
    budget, and a HOT→WARM demotion needs CPU room — without it an evicted replica
    is dropped outright (`Node.evict`).
 4. **Pinned models.** `pinned` stops only automatic eviction; `ndif evict` removes
@@ -255,7 +255,7 @@ will OOM under load.
 | Situation | Lever |
 |---|---|
 | Big models starved of activation room | raise `NDIF_DEFAULT_PADDING_FACTOR` (scales with the model) |
-| Small models OOMing on fixed overhead (CUDA context, workspaces) | raise `NDIF_DEFAULT_PADDING_BIAS` |
+| Small models OOMing on fixed overhead (workspaces) | raise `NDIF_DEFAULT_PADDING_BIAS` |
 | One model needs more than the rest | `ndif deploy --padding-factor 0.3 <checkpoint>` (also `--padding-bias`, `--size-bytes`, `--gpus`, `--max-tp`), or the same keys in `models.yaml`. The dashboard's deploy form takes `padding_factor` |
 | Model sits just over a one-card boundary | lower padding so it fits one card, or accept the second |
 | Nothing fits | add capacity — [Add a GPU node](add-a-gpu-node.md) |
@@ -292,8 +292,6 @@ ndif status --verbose | jq '{default_padding_factor, default_padding_bias, minim
 
 Real memory on the card that the controller never subtracted:
 
-- **The CUDA context**, roughly 400 MiB per process per device. Three actors on
-  one card are three contexts; the default 500 MiB `padding_bias` covers one.
 - **Anything NDIF didn't deploy.** A card's free bytes start at its full capacity
   and only NDIF's own placements reduce them. A stray process on the GPU — another
   job, an orphaned actor from a replaced controller — is invisible, and is the

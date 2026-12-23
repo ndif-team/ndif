@@ -67,7 +67,7 @@ do not take it and answer while an eviction is in flight.
 | Level | Where it lives | Meaning |
 |---|---|---|
 | `HOT` | `node.deployments[model_key][replica_id]` | Weights on GPU, actor serving requests. Holds a GPU-memory allocation. The only level `get_deployment` returns. |
-| `WARM` | `node.cache[model_key][replica_id]` | Same actor process, weights offloaded to CPU RAM (`BaseModelDeployment.to_cache` in `src/ndif/services/ray/deployments/modeling/base.py`). Holds a CPU allocation, no GPU. Dispatching to it raises `CachedActorError`. |
+| `WARM` | `node.cache[model_key][replica_id]` | Same actor process, weights offloaded to CPU RAM (`BaseModelDeployment.to_cache` in `src/ndif/services/ray/deployments/modeling/base.py`). Holds a CPU allocation, and its CUDA contexts on the GPUs. Dispatching to it raises `CachedActorError`. |
 | `COLD` | nowhere | Never attached to a `Deployment`. `status()` synthesizes COLD entries from `get_downloaded_models()` for repos in the HF cache but not deployed. |
 
 ## Sizing a model
@@ -80,7 +80,7 @@ meta device for a repo that publishes none — then pads:
 estimate outright, which also makes it the one placement input needing no network.
 
 Both terms exist because overhead has two shapes. The **bias** (default 500 MiB) covers the
-roughly-constant per-actor cost — CUDA context, workspace, allocator floor — which a pure percentage
+roughly-constant per-actor cost — workspace, allocator floor — which a pure percentage
 badly underestimates for a small model. The **factor** (default 0.15) covers activation and
 workspace memory that scales with model size, which a pure constant underestimates for a large one.
 Both are overridable per deploy (`DeploymentConfig.padding_factor` / `.padding_bias`) and have
@@ -115,7 +115,7 @@ process — process separation, not a security boundary; see
 
 ## Placing a replica
 
-`Node.evaluate` grades one node. It computes `gpus_needed = ceil(size / per_gpu_memory)` — or takes
+`Node.evaluate` grades one node. It computes `gpus_needed = ceil(size / (per_gpu_memory - context))` — or takes
 `DeploymentConfig.gpus` if given — and more than the node has is an immediate `CANT_ACCOMMODATE`. A
 model that will be tensor-parallel has its count rounded **up** to a degree it actually shards into,
 because an uneven split does not run at all; an explicit `gpus` that the model cannot shard into is
