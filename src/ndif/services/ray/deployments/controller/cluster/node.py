@@ -202,15 +202,10 @@ class Node:
 
         # WARM->HOT promotion reuses the cached replica_id so the actor name
         # stays stable across the transition.
-        replica_id: Optional[REPLICA_ID] = None
-        if model_key in self.cache and self.cache[model_key]:
-            replica_id, cached_deployment = next(iter(self.cache[model_key].items()))
-            del self.cache[model_key][replica_id]
-            if not self.cache[model_key]:
-                del self.cache[model_key]
-            self.cpu_resources.release(cached_deployment.size_bytes)
-
-        if replica_id is None:
+        if self.cache.get(model_key):
+            replica_id = next(iter(self.cache[model_key]))
+            self.remove(model_key, replica_id)
+        else:
             replica_id = _new_replica_id()
 
         self.deployments.setdefault(model_key, {})[replica_id] = Deployment(
@@ -227,6 +222,21 @@ class Node:
         )
 
         return replica_id
+
+    def remove(
+        self, model_key: MODEL_KEY, replica_id: REPLICA_ID
+    ) -> Optional[Deployment]:
+        """Drop a replica, HOT or WARM, and release everything booked for it."""
+        for level in (self.deployments, self.cache):
+            if replica_id not in level.get(model_key, {}):
+                continue
+            deployment = level[model_key].pop(replica_id)
+            if not level[model_key]:
+                del level[model_key]
+            if level is self.cache:
+                self.cpu_resources.release(deployment.size_bytes)
+            self.gpu_resources.release(deployment.gpus)
+            return deployment
 
     def find_cache_evictions(
         self, size_bytes: int, exclude: Optional[Set[MODEL_KEY]] = None
@@ -264,20 +274,15 @@ class Node:
         memory and, if there's (or can be made) CPU room, demote to WARM
         (preserving replica_id); otherwise they are removed outright.
         """
-        if model_key in self.cache and replica_id in self.cache[model_key]:
-            cached = self.cache[model_key].pop(replica_id)
-            if not self.cache[model_key]:
-                del self.cache[model_key]
-            self.cpu_resources.release(cached.size_bytes)
+        if replica_id in self.cache.get(model_key, {}):
+            cached = self.remove(model_key, replica_id)
             logger.info(
                 f"Evicting WARM {model_key}[{replica_id}] from {self.name}, "
                 f"freed {cached.size_bytes} bytes"
             )
             return
 
-        deployment = self.deployments[model_key][replica_id]
-
-        self.gpu_resources.release(deployment.gpus)
+        deployment = self.remove(model_key, replica_id)
 
         # A replica whose actor cannot be parked is removed outright: there is
         # no point freeing CPU room for weights that will never move there, and
@@ -296,18 +301,10 @@ class Node:
                     f"[{eviction_deployment.replica_id}] from cache to make room "
                     f"for {model_key}[{replica_id}]"
                 )
-                del self.cache[eviction_deployment.model_key][
-                    eviction_deployment.replica_id
-                ]
-                if not self.cache[eviction_deployment.model_key]:
-                    del self.cache[eviction_deployment.model_key]
-                self.cpu_resources.release(eviction_deployment.size_bytes)
+                self.remove(
+                    eviction_deployment.model_key, eviction_deployment.replica_id
+                )
 
-        del self.deployments[model_key][replica_id]
-        if not self.deployments[model_key]:
-            del self.deployments[model_key]
-
-        if cache_evictions is not None:
             self.cpu_resources.allocate(deployment.size_bytes)
 
             self.cache.setdefault(model_key, {})[replica_id] = Deployment(

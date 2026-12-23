@@ -521,19 +521,9 @@ class _ControllerActor:
             del self.state[state_key]
 
         if deployment.node_id and deployment.node_id in self.cluster.nodes:
-            node = self.cluster.nodes[deployment.node_id]
-            replicas = node.deployments.get(deployment.model_key)
-            if replicas is not None and deployment.replica_id in replicas:
-                node.gpu_resources.release(deployment.gpus)
-                del replicas[deployment.replica_id]
-                if not replicas:
-                    del node.deployments[deployment.model_key]
-            cached_replicas = node.cache.get(deployment.model_key)
-            if cached_replicas is not None and deployment.replica_id in cached_replicas:
-                node.cpu_resources.release(deployment.size_bytes)
-                del cached_replicas[deployment.replica_id]
-                if not cached_replicas:
-                    del node.cache[deployment.model_key]
+            self.cluster.nodes[deployment.node_id].remove(
+                deployment.model_key, deployment.replica_id
+            )
 
     async def get_deployment(
         self,
