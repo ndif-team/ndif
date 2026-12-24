@@ -70,12 +70,18 @@ padded = ceil(base + base * padding_factor + padding_bias)
 
 The two terms cover two shapes of overhead. The **bias**
 (`NDIF_DEFAULT_PADDING_BIAS`, 500 MiB) covers the roughly constant per-actor
-cost — CUDA context, workspace, allocator floor — which a percentage
+cost — workspace, allocator floor — which a percentage
 underestimates for a small model. The **factor** (`NDIF_DEFAULT_PADDING_FACTOR`,
 0.15) covers activation and KV-cache memory that grows with the model, which a
 constant underestimates for a large one. There is no per-request memory
 reservation beyond this padding. Both are overridable per deploy, and
 `DeploymentConfig.size_bytes` replaces the estimate outright.
+
+The padded size is what the replica's process may allocate. Its CUDA context is
+outside that, so a card is also charged `NDIF_CUDA_CONTEXT_BYTES` (640 MiB) for
+each replica whose process has used it. A process keeps its contexts until it
+exits, so a WARM replica stays charged for them, and is dropped when a card
+needs the room.
 
 The estimate depends on `dtype` and on the key's `trust_remote_code`, so the
 controller pins each config's dtype to a concrete value before evaluating: the
@@ -96,7 +102,7 @@ best grade wins; ties are broken at random:
 | `FULL` | evictions are required |
 | `CANT_ACCOMMODATE` | not placeable on this node |
 
-A model needs `ceil(size / per_gpu_memory)` cards (or `DeploymentConfig.gpus`),
+A model needs `ceil(size / (per_gpu_memory - context))` cards (or `DeploymentConfig.gpus`),
 rounded up to a count it shards into evenly when tensor parallelism is on. Each
 card is charged its **share**, `ceil(size / count)`, not the whole card, so
 several models can share a GPU. Among cards that fit, the least-available sorts

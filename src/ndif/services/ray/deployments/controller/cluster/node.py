@@ -66,6 +66,8 @@ class GPU:
 class GPUResources:
     gpu_type: str
     gpus: list[GPU]
+    # What a replica's CUDA context takes on a card, beside its allocation.
+    context_bytes: int = 0
 
     @property
     def total(self) -> int:
@@ -78,12 +80,19 @@ class GPUResources:
     def required(self, model_size_in_bytes: int) -> int:
         if self.memory_bytes == 0:
             raise ValueError("GPU memory bytes is 0")
-        return math.ceil(model_size_in_bytes / self.memory_bytes)
+        return math.ceil(
+            model_size_in_bytes / (self.memory_bytes - self.context_bytes)
+        )
 
     def fitting(self, model_size_bytes: int) -> list[GPU]:
-        """GPUs that can fit the model, least-available-memory first (best-fit)."""
+        """GPUs that can fit the model and its context, least-available-memory
+        first (best-fit)."""
         return sorted(
-            [gpu for gpu in self.gpus if gpu.fits(model_size_bytes)],
+            [
+                gpu
+                for gpu in self.gpus
+                if gpu.fits(model_size_bytes + self.context_bytes)
+            ],
             key=lambda g: g.available_memory_bytes,
         )
 
@@ -202,16 +211,22 @@ class Node:
 
         # WARM->HOT promotion reuses the cached replica_id so the actor name
         # stays stable across the transition.
-        replica_id: Optional[REPLICA_ID] = None
-        if model_key in self.cache and self.cache[model_key]:
-            replica_id, cached_deployment = next(iter(self.cache[model_key].items()))
-            del self.cache[model_key][replica_id]
-            if not self.cache[model_key]:
-                del self.cache[model_key]
-            self.cpu_resources.release(cached_deployment.size_bytes)
-
-        if replica_id is None:
+        # A process keeps its CUDA context on every card it has served from.
+        contexts = dict.fromkeys(candidate.gpus, self.gpu_resources.context_bytes)
+        if self.cache.get(model_key):
+            replica_id = next(iter(self.cache[model_key]))
+            contexts |= self.remove(model_key, replica_id).contexts
+        else:
             replica_id = _new_replica_id()
+        self.gpu_resources.allocate(contexts)
+
+        # A parked replica is dropped when a card needs its context's room.
+        for gpu in self.gpu_resources.gpus:
+            for parked_key, parked_id, parked in list(self.iter_cache()):
+                if gpu.available_memory_bytes >= 0:
+                    break
+                if gpu.index in parked.contexts:
+                    self.evict(parked_key, parked_id)
 
         self.deployments.setdefault(model_key, {})[replica_id] = Deployment(
             model_key=model_key,
@@ -224,9 +239,26 @@ class Node:
             execution_timeout_seconds=execution_timeout_seconds,
             actor_class=actor_class,
             dtype=dtype,
+            contexts=contexts,
         )
 
         return replica_id
+
+    def remove(
+        self, model_key: MODEL_KEY, replica_id: REPLICA_ID
+    ) -> Optional[Deployment]:
+        """Drop a replica, HOT or WARM, and release everything booked for it."""
+        for level in (self.deployments, self.cache):
+            if replica_id not in level.get(model_key, {}):
+                continue
+            deployment = level[model_key].pop(replica_id)
+            if not level[model_key]:
+                del level[model_key]
+            if level is self.cache:
+                self.cpu_resources.release(deployment.size_bytes)
+            self.gpu_resources.release(deployment.gpus)
+            self.gpu_resources.release(deployment.contexts)
+            return deployment
 
     def find_cache_evictions(
         self, size_bytes: int, exclude: Optional[Set[MODEL_KEY]] = None
@@ -264,20 +296,15 @@ class Node:
         memory and, if there's (or can be made) CPU room, demote to WARM
         (preserving replica_id); otherwise they are removed outright.
         """
-        if model_key in self.cache and replica_id in self.cache[model_key]:
-            cached = self.cache[model_key].pop(replica_id)
-            if not self.cache[model_key]:
-                del self.cache[model_key]
-            self.cpu_resources.release(cached.size_bytes)
+        if replica_id in self.cache.get(model_key, {}):
+            cached = self.remove(model_key, replica_id)
             logger.info(
                 f"Evicting WARM {model_key}[{replica_id}] from {self.name}, "
                 f"freed {cached.size_bytes} bytes"
             )
             return
 
-        deployment = self.deployments[model_key][replica_id]
-
-        self.gpu_resources.release(deployment.gpus)
+        deployment = self.remove(model_key, replica_id)
 
         # A replica whose actor cannot be parked is removed outright: there is
         # no point freeing CPU room for weights that will never move there, and
@@ -296,19 +323,12 @@ class Node:
                     f"[{eviction_deployment.replica_id}] from cache to make room "
                     f"for {model_key}[{replica_id}]"
                 )
-                del self.cache[eviction_deployment.model_key][
-                    eviction_deployment.replica_id
-                ]
-                if not self.cache[eviction_deployment.model_key]:
-                    del self.cache[eviction_deployment.model_key]
-                self.cpu_resources.release(eviction_deployment.size_bytes)
+                self.remove(
+                    eviction_deployment.model_key, eviction_deployment.replica_id
+                )
 
-        del self.deployments[model_key][replica_id]
-        if not self.deployments[model_key]:
-            del self.deployments[model_key]
-
-        if cache_evictions is not None:
             self.cpu_resources.allocate(deployment.size_bytes)
+            self.gpu_resources.allocate(deployment.contexts)
 
             self.cache.setdefault(model_key, {})[replica_id] = Deployment(
                 model_key=deployment.model_key,
@@ -320,6 +340,7 @@ class Node:
                 node_id=self.id,
                 actor_class=deployment.actor_class,
                 dtype=deployment.dtype,
+                contexts=deployment.contexts,
             )
 
     def evictable(self, deployment: Deployment, pinned: bool) -> bool:
@@ -361,11 +382,22 @@ class Node:
                 if not self.evictable(dep, pinned):
                     continue
                 for gpu_idx, alloc_bytes in dep.gpus.items():
-                    occupants_by_gpu[gpu_idx].append((mk, rid, alloc_bytes))
+                    occupants_by_gpu[gpu_idx].append(
+                        (mk, rid, alloc_bytes + self.gpu_resources.context_bytes)
+                    )
 
         gpu_plans: List[Tuple[int, List[Tuple[MODEL_KEY, REPLICA_ID]]]] = []
         for gpu in self.gpu_resources.gpus:
-            needed = per_gpu_bytes - gpu.available_memory_bytes
+            # A parked replica's context is room: placing drops it if need be.
+            parked = sum(
+                dep.contexts.get(gpu.index, 0) for _, _, dep in self.iter_cache()
+            )
+            needed = (
+                per_gpu_bytes
+                + self.gpu_resources.context_bytes
+                - gpu.available_memory_bytes
+                - parked
+            )
             if needed <= 0:
                 gpu_plans.append((gpu.index, []))
                 continue

@@ -32,6 +32,7 @@ class Cluster:
         model_cache_percentage: float = 0.5,
         default_padding_factor: float = 0.15,
         default_padding_bias: int = 0,
+        cuda_context_bytes: int = 0,
         tp_model_actor_class: Optional[str] = None,
         default_model_actor_class: str = (
             "ndif.services.ray.deployments.modeling.base.ModelActor"
@@ -41,6 +42,7 @@ class Cluster:
 
         self.default_padding_factor = default_padding_factor
         self.default_padding_bias = default_padding_bias
+        self.cuda_context_bytes = cuda_context_bytes
         self.default_model_actor_class = default_model_actor_class
         self.evaluator = ModelEvaluator(
             padding_factor=default_padding_factor,
@@ -140,7 +142,9 @@ class Cluster:
                     for i in range(total_gpus)
                 ]
 
-                gpu_resources = GPUResources(gpu_type=gpu_type, gpus=gpus)
+                gpu_resources = GPUResources(
+                    gpu_type=gpu_type, gpus=gpus, context_bytes=self.cuda_context_bytes
+                )
 
                 cpu_resources = CPUResources(
                     memory_bytes=cpu_memory_bytes,

@@ -226,11 +226,11 @@ flowchart TB
 parameter count, config and revision, answered from the Hub's published
 parameter count and falling back to a meta build for a repo that publishes none.
 Then it pads: `ceil(base + base * padding_factor + padding_bias)` — by default
-weights + 15% + 500 MiB, standing in for the CUDA context, activations and KV
+weights + 15% + 500 MiB, standing in for activations and KV
 cache. A heuristic: a model with unusually large activations for its weight
 count can still OOM at run time, and nothing here reads live GPU memory.
 
-**Placement.** `Node.evaluate` computes `ceil(size / per_gpu_memory)` cards (or
+**Placement.** `Node.evaluate` computes `ceil(size / (per_gpu_memory - context))` cards (or
 takes `gpus`), rounds that up to a degree the model shards into when it will be
 tensor-parallel, and charges each card its **share**, `ceil(size / gpus)`. So
 several models share a GPU whether or not any of them is multi-card. Each node
@@ -277,7 +277,7 @@ group runs is in `src/ndif/services/ray/tp/ARCHITECTURE.md`.
 ## Pinning, eviction, and the minimum-deployment-time rule
 
 Levels: **HOT** (weights on GPU, serving), **WARM** (offloaded to host RAM, GPU
-released), **COLD** (present only in the local HF cache). Only HOT replicas are
+released but for its CUDA contexts), **COLD** (present only in the local HF cache). Only HOT replicas are
 returned by the controller's `get_deployment`, which is what the queue asks; an actor
 told to run while cached raises `CachedActorError`. A HOT→WARM demotion keeps
 the `replica_id`, so the actor name stays stable. What the controller may evict

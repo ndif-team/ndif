@@ -37,11 +37,13 @@ CARD = 85_899_345_920  # an A100-80GB
 HOST_RAM = 2_000_000_000_000
 
 
-def make_node(cards: int = 8) -> Node:
+def make_node(cards: int = 8, context_bytes: int = 0) -> Node:
     return Node(
         "n",
         "node",
-        GPUResources("A100", [GPU(index, CARD) for index in range(cards)]),
+        GPUResources(
+            "A100", [GPU(index, CARD) for index in range(cards)], context_bytes
+        ),
         CPUResources(HOST_RAM, HOST_RAM),
     )
 
@@ -184,6 +186,82 @@ class TestEviction:
         assert all(
             gpu.available_memory_bytes == CARD for gpu in node.gpu_resources.gpus
         )
+
+
+class TestContextBooking:
+    """A card is booked for the CUDA context of every replica whose process has
+    used it, for as long as that process lives."""
+
+    CONTEXT = 1_000_000_000
+    SIZE = 40_000_000_000
+    WHOLE = CARD - CONTEXT  # a share that fills a card
+
+    def _node(self, cards=1):
+        return make_node(cards, context_bytes=self.CONTEXT)
+
+    def _place(self, node, model="m", size=SIZE):
+        replica_id = node.deploy(
+            model, node.evaluate(model, size), size, actor_class=Parkable
+        )
+        node.deployments[model][replica_id].loading = False
+        return replica_id
+
+    def _booked(self, node):
+        return [CARD - gpu.available_memory_bytes for gpu in node.gpu_resources.gpus]
+
+    def test_the_card_count_leaves_room_for_the_contexts(self):
+        node = self._node(cards=3)
+
+        candidate = node.evaluate("m", 2 * CARD - self.CONTEXT)
+
+        assert len(candidate.gpus) == 3
+
+    def test_room_for_the_share_alone_is_not_enough(self):
+        node = self._node()
+        self._place(node, "other", CARD - self.SIZE - self.CONTEXT)
+
+        self._place(node)  # other is evicted, and parks
+
+        assert self._booked(node) == [self.SIZE + 2 * self.CONTEXT]
+
+    def test_a_parked_replica_keeps_its_context_until_it_is_dropped(self):
+        node = self._node()
+        replica_id = self._place(node)
+
+        node.evict("m", replica_id)
+        assert self._booked(node) == [self.CONTEXT]
+
+        node.evict("m", replica_id)
+        assert self._booked(node) == [0]
+
+    def test_a_replica_restored_on_another_card_still_holds_the_first(self):
+        node = self._node(cards=2)
+        node.evict("m", self._place(node))
+        other = CARD - 3 * self.CONTEXT
+        self._place(node, "other", other)  # best fit: beside the parked context
+
+        self._place(node)
+
+        assert self._booked(node) == [
+            other + 2 * self.CONTEXT,
+            self.SIZE + self.CONTEXT,
+        ]
+
+    def test_a_parked_replica_is_dropped_when_a_card_needs_the_room(self):
+        node = self._node()
+        node.evict("m", self._place(node))
+
+        self._place(node, "whole", self.WHOLE)
+
+        assert not node.cache and self._booked(node) == [CARD]
+
+    def test_an_evicted_replica_does_not_leave_its_context_in_the_way(self):
+        node = self._node()
+        self._place(node)
+
+        self._place(node, "whole", self.WHOLE)
+
+        assert not node.cache and self._booked(node) == [CARD]
 
 
 class TestCacheEntryContract:

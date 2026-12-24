@@ -133,6 +133,7 @@ Read by the controller launcher,
 | `NDIF_MODEL_CACHE_PERCENTAGE` | `0.7` | **Scales CPU RAM, not GPU memory**: the WARM-cache budget is the node's advertised total RAM (`src/ndif/services/ray/resources.py` `get_total_cpu_memory_bytes`) times this, in `Cluster.update_nodes`. |
 | `NDIF_DEFAULT_PADDING_FACTOR` | `0.15` | Multiplicative slack in the memory estimate used to place a replica. |
 | `NDIF_DEFAULT_PADDING_BIAS` | `524288000` (500 MiB) | Additive slack in the same estimate. |
+| `NDIF_CUDA_CONTEXT_BYTES` | `671088640` (640 MiB) | Charged on a card, beside the padded size, for each replica whose process holds a CUDA context there. A WARM replica keeps the charge. |
 | `NDIF_DEFAULT_DTYPE` | `bfloat16` | Dtype a model loads in when its config names none. Pinned into the config before placement (`_ControllerActor._deploy`) so the size estimate and the load agree. |
 
 | Variable | Default | Read by | Effect |

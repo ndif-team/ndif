@@ -61,6 +61,7 @@ class _ControllerActor:
         default_padding_bias: int,
         tp_model_actor_class: Optional[str] = None,
         default_dtype: str = "bfloat16",
+        cuda_context_bytes: int = 0,
     ):
         super().__init__()
 
@@ -81,6 +82,7 @@ class _ControllerActor:
         self.model_cache_percentage = model_cache_percentage
         self.default_padding_factor = default_padding_factor
         self.default_padding_bias = default_padding_bias
+        self.cuda_context_bytes = cuda_context_bytes
         self.tp_model_actor_class = tp_model_actor_class
         self.default_dtype = default_dtype
         self.runtime_context = ray.get_runtime_context()
@@ -95,6 +97,7 @@ class _ControllerActor:
             model_cache_percentage=self.model_cache_percentage,
             default_padding_factor=self.default_padding_factor,
             default_padding_bias=self.default_padding_bias,
+            cuda_context_bytes=self.cuda_context_bytes,
             tp_model_actor_class=self.tp_model_actor_class,
             default_model_actor_class=self.default_model_actor_class,
         )
@@ -131,6 +134,7 @@ class _ControllerActor:
             "minimum_deployment_time_seconds": self.minimum_deployment_time_seconds,
             "default_padding_factor": self.default_padding_factor,
             "default_padding_bias": self.default_padding_bias,
+            "cuda_context_bytes": self.cuda_context_bytes,
             "tp_model_actor_class": self.tp_model_actor_class,
             "runtime_context": self.runtime_context.get(),
             "datetime": datetime.now().isoformat(),
@@ -521,19 +525,9 @@ class _ControllerActor:
             del self.state[state_key]
 
         if deployment.node_id and deployment.node_id in self.cluster.nodes:
-            node = self.cluster.nodes[deployment.node_id]
-            replicas = node.deployments.get(deployment.model_key)
-            if replicas is not None and deployment.replica_id in replicas:
-                node.gpu_resources.release(deployment.gpus)
-                del replicas[deployment.replica_id]
-                if not replicas:
-                    del node.deployments[deployment.model_key]
-            cached_replicas = node.cache.get(deployment.model_key)
-            if cached_replicas is not None and deployment.replica_id in cached_replicas:
-                node.cpu_resources.release(deployment.size_bytes)
-                del cached_replicas[deployment.replica_id]
-                if not cached_replicas:
-                    del node.cache[deployment.model_key]
+            self.cluster.nodes[deployment.node_id].remove(
+                deployment.model_key, deployment.replica_id
+            )
 
     async def get_deployment(
         self,
@@ -799,6 +793,9 @@ class ControllerDeploymentArgs(BaseModel):
         os.environ.get("NDIF_DEFAULT_PADDING_BIAS", str(500 * 1024 * 1024))
     )
     default_dtype: str = os.environ.get("NDIF_DEFAULT_DTYPE", "bfloat16")
+    cuda_context_bytes: int = int(
+        os.environ.get("NDIF_CUDA_CONTEXT_BYTES", str(640 * 1024 * 1024))
+    )
 
 
 def app(**kwargs):

@@ -62,11 +62,14 @@ class Deployment:
         execution_timeout_seconds: float | None = None,
         actor_class: Optional[Union[str, type]] = None,
         dtype: Optional[str] = None,
+        contexts: Optional[dict[int, int]] = None,
     ):
         self.model_key = model_key
         self.replica_id = replica_id
         self.deployment_level = deployment_level
         self.gpus = gpus
+        # What its process's CUDA contexts are booked at, by card.
+        self.contexts = contexts or {}
         self.size_bytes = size_bytes
         self.pinned = pinned
         self.node_id = node_id

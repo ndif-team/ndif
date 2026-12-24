@@ -44,7 +44,7 @@ class DeploymentConfig(BaseModel):
     size_bytes: Optional[int] = None
     padding_factor: Optional[float] = None
     # Per-model override of NDIF_DEFAULT_PADDING_BIAS -- the flat term for
-    # per-process overhead (CUDA context, NCCL buffers, the runner pool), which
+    # per-process overhead (NCCL buffers, the runner pool), which
     # is genuinely per-deployment rather than a property of the cluster.
     padding_bias: Optional[int] = None
     # Place on exactly this many GPUs, instead of deriving the count from the
