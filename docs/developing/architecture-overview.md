@@ -31,7 +31,9 @@ Four facts frame the whole design:
    traced block runs inside the model actor process or in a separate runner
    process driven over a Unix socket. With auth off client-supplied `tags`
    are honored, and unspecified ones default to `{"trusted"}`
-   (`src/ndif/services/api/auth.py` `validate_request`).
+   (`src/ndif/services/api/auth.py` `validate_request`). A `format="program_ir"`
+   request carries no Python and always runs in the model actor, after the
+   actor verifies it.
 4. **Redis is the only durable handoff.** Once a request leaves the Redis list it
    is a Python object in the dispatcher's memory until it reaches a terminal
    response. Nothing in between survives a restart of the dispatcher or the

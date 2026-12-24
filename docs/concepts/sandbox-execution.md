@@ -34,16 +34,21 @@ the user's code sees.
 
 ## First: is the request trusted?
 
-Only an untrusted request on a sandbox actor class reaches a runner. A trusted
-request runs in the model actor process, the plain in-process path. The fork is
-`SandboxModelDeployment.execute` (`src/ndif/services/ray/sandbox/model.py`).
+Only a pickled trace (`format="pickle"`) that is untrusted, on a sandbox actor
+class, reaches a runner. A trusted one runs in the model actor process, the
+plain in-process path, unless `NDIF_ALLOW_TRUSTED_PICKLE=0` sends it to a runner
+too. A `format="program_ir"` request never reaches a runner, whoever sent it:
+it carries no Python, and the model actor decodes it without unpickling and
+verifies it before it runs ([Auth and Limits](auth-and-limits.md#verified-programs)). The fork is
+`SandboxModelDeployment.execute` (`src/ndif/services/ray/sandbox/model.py`
+`_runs_in_process`).
 How the flag is set — including the auth-off default of trusted, which means a
 bare `just up` never exercises the sandbox unless a request sends
 `tags: []` — and which actor classes fork at all are in
 [Auth and Limits](auth-and-limits.md#the-trusted-flag).
 
 The model has to be on a GPU, because the two processes share activations as GPU
-memory. An untrusted request to a model that is not on a GPU fails with
+memory. An untrusted trace to a model that is not on a GPU fails with
 `UntrustedOnCPUError` (`src/ndif/common/errors.py`), raised by
 `SandboxModelDeployment.run_in_runner`.
 

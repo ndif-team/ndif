@@ -50,6 +50,7 @@ from ....common.telemetry import elapsed_ms
 from ....common.types import MODEL_KEY
 
 from ..deployments.modeling.base import BaseModelDeployment
+from ..deployments.modeling.nns import is_infrastructure_error
 from ..deployments.modeling.util import set_process_limits, verify_device_placement
 from .common import (
     AbortController,
@@ -266,7 +267,9 @@ class TPModelDeployment(BaseModelDeployment):
         Every rank builds and runs the block itself, which is what makes the
         gather decisions agree without anything being sent.
         """
-        self.group.prepare(request.payload, request.compress, request.env, seed)
+        self.group.prepare(
+            request.payload, request.compress, request.env, seed, request.format
+        )
         torch.manual_seed(seed)
         return super().execute(request)
 
@@ -304,14 +307,22 @@ class TPModelDeployment(BaseModelDeployment):
         if self.abort is not None:
             self.abort.disarm()
 
-        super().cleanup()
-
         if not settled:
+            # Straight to the restart: the base cleanup's `torch.cuda.synchronize`
+            # and `destroy_process_group` both block, on this event loop, behind a
+            # collective a wedged rank will never finish.
             logger.error(
                 f"TP group for {self.model_key} did not settle within "
-                f"{SETTLE_TIMEOUT_SECONDS}s; restarting the replica"
+                f"{SETTLE_TIMEOUT_SECONDS}s or hit a device or process-group "
+                f"failure; restarting the replica"
             )
-            self.restart()
+            if self.group is not None:
+                self.group.stop()
+                self.group = None
+            super().restart()
+            return
+
+        super().cleanup()
 
     def _await_shards(self) -> bool:
         """Whether the group is back at rest and can serve another request.
@@ -329,6 +340,18 @@ class TPModelDeployment(BaseModelDeployment):
         """
         if self.group is None:
             return True
+
+        if self.rank_zero_error is not None and is_infrastructure_error(
+            self.rank_zero_error, out_of_memory=False
+        ):
+            # A device or NCCL failure leaves the CUDA context or the communicator
+            # unusable even when every shard raised along with this rank. A clean
+            # out-of-memory error on every rank does not, and is left to the checks below.
+            logger.error(
+                f"Rank 0 of {self.model_key} hit "
+                f"{type(self.rank_zero_error).__name__}: {self.rank_zero_error}"
+            )
+            return False
 
         if not self.committed:
             # Nothing ran, so there is nothing to collect — the shards either
@@ -377,7 +400,9 @@ class TPModelDeployment(BaseModelDeployment):
 
         return self.group.healthy
 
-    def format_error(self, exception: BaseException) -> str:
+    def format_error(
+        self, exception: BaseException, request: "Optional[BackendRequestModel]" = None
+    ) -> str:
         if isinstance(exception, AbortedError):
             # The user is told separately why the run was stopped (timeout or
             # cancel); this is just how the thread found out.
@@ -387,7 +412,7 @@ class TPModelDeployment(BaseModelDeployment):
                 "Your job could not be prepared on every GPU of this model:\n"
                 f"{exception}"
             )
-        return super().format_error(exception)
+        return super().format_error(exception, request)
 
     def restart(self) -> None:
         """Tear the group down before letting Ray restart this actor."""

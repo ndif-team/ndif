@@ -242,16 +242,20 @@ class ShardGroup:
         compress: bool,
         env: Dict[str, Any],
         seed: int,
+        fmt: str = "pickle",
         timeout: float = PREPARE_TIMEOUT_SECONDS,
     ) -> None:
         """Have every shard build the block, before rank 0 commits to a forward.
+
+        ``fmt`` is the request's ``format``: a ``"program_ir"`` payload is
+        decoded and verified rather than unpickled.
 
         Raises:
             ShardError: if any shard could not prepare — with its message, since
                 the same payload is about to fail on rank 0 for the same reason.
         """
         for shard in self.shards:
-            shard.send(("PREPARE", payload, compress, env, seed))
+            shard.send(("PREPARE", payload, compress, env, seed, fmt))
 
         failures = []
         for shard in self.shards:

@@ -12,6 +12,9 @@ events — is [`driver.py`](driver.py), which knows nothing about Ray or request
 
 The block and the model share GPU memory (``share.py``), so a sandboxed request
 needs the model on a GPU. A model on the CPU refuses it (`UntrustedOnCPUError`).
+
+A ``program_ir`` request never reaches a runner: it carries no Python, and is
+verified and run in-process (`_runs_in_process`).
 """
 
 import contextlib
@@ -58,6 +61,24 @@ RUNNER_EXIT_SECONDS = 5.0
 # nothing holds ~580 MB; with CUDA preloaded each also holds ~0.5 GB of the card.
 # On a memory-tight node, or with many models resident at once, turn this down.
 DEFAULT_POOL_SIZE = int(os.environ.get("NDIF_SANDBOX_POOL_SIZE", "7"))
+
+# Whether the "trusted" tag still sends a pickled trace in-process. Off ("0", or
+# anything but 1/true/yes/on) leaves verified `program_ir` requests as the only
+# code that runs next to the weights: every pickled trace, trusted or not, goes
+# to a runner. A misspelled value turns it off rather than on.
+ALLOW_TRUSTED_PICKLE = os.environ.get(
+    "NDIF_ALLOW_TRUSTED_PICKLE", "1"
+).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _runs_in_process(request: "BackendRequestModel") -> bool:
+    """Whether a request skips the runner and runs in this actor.
+
+    A program always does: it is decoded without unpickling and verified
+    before it runs (``prepare_program_block``), whoever sent it. A pickled
+    trace does only when trusted, and only while ``ALLOW_TRUSTED_PICKLE``.
+    """
+    return request.is_program or (request.trusted and ALLOW_TRUSTED_PICKLE)
 
 
 class SandboxModelDeployment(BaseModelDeployment):
@@ -158,20 +179,20 @@ class SandboxModelDeployment(BaseModelDeployment):
             link.close()
 
     def execution_scope(self, request: "BackendRequestModel"):
-        # A trusted request runs in-process, so use the base's stdout capture. A
-        # sandboxed one forwards stdout as `Print` messages instead (see
+        # An in-process request uses the base's stdout capture. A sandboxed one
+        # forwards stdout as `Print` messages instead (see
         # `SandboxDriver.pump`), so there's nothing to wrap here.
-        if request.trusted:
+        if _runs_in_process(request):
             return super().execution_scope(request)
         return contextlib.nullcontext()
 
-    def format_error(self, exception):
+    def format_error(self, exception, request=None):
         # A user-block failure arrives as RunnerError with its traceback already
         # formatted in the runner (tracebacks don't survive serialization).
         # Host-side failures fall back to the base.
         if isinstance(exception, RunnerError):
             return str(exception)
-        return super().format_error(exception)
+        return super().format_error(exception, request)
 
     def error_name(self, exception):
         # A RunnerError is transport, not a cause: the block failed in the
@@ -242,13 +263,15 @@ class SandboxModelDeployment(BaseModelDeployment):
     def execute(self, request: "BackendRequestModel") -> "tuple[bytes, float | None]":
         """Worker-thread body: run the request's block in a fresh runner.
 
-        A trusted request skips the sandbox and runs in-process via the base;
-        anything else goes to a runner.
+        A program, or a trusted trace while ``ALLOW_TRUSTED_PICKLE``, skips the
+        sandbox and runs in-process via the base (see :func:`_runs_in_process`);
+        anything else goes to a runner. A program therefore runs on a model on
+        the CPU too, where a runner could not.
 
         The block's random numbers are not seeded: two identical requests are
         *meant* to draw differently.
         """
-        if request.trusted:
+        if _runs_in_process(request):
             return super().execute(request)
         return self.run_in_runner(request)
 

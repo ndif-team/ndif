@@ -25,7 +25,13 @@ import traceback
 
 from nnsight.tracing.globals import block_scope
 
-from ..deployments.modeling.nns import execute_traced_block, prepare_traced_block
+from ....common.errors import RequestError
+from ..deployments.modeling.nns import (
+    execute_program_block,
+    execute_traced_block,
+    prepare_program_block,
+    prepare_traced_block,
+)
 from ..deployments.modeling.util import resolve_dtype, set_process_limits
 from .common import (
     AbortController,
@@ -89,6 +95,9 @@ def main() -> int:
 
     from nnsight.schema.request import RequestModel
 
+    # Schemas and verified IR hashes, kept across requests as rank 0 keeps its own.
+    program_cache: dict = {}
+
     while True:
         try:
             message = connection.recv(timeout=IDLE_TIMEOUT_SECONDS)
@@ -112,7 +121,9 @@ def main() -> int:
         if message[0] != "PREPARE":
             continue
 
-        _, payload, compress, env, seed = message
+        # A sender from before `format` existed sends five fields.
+        _, payload, compress, env, seed, *rest = message
+        program = rest == ["program_ir"]
 
         # Spans both phases, because the block built in phase 1 is the one run in
         # phase 2. Rank 0 wraps its own request the same way, and it has to: a
@@ -127,9 +138,14 @@ def main() -> int:
             try:
                 model._remoteable_set_env(env)
                 torch.manual_seed(seed)
-                tracer, _ = prepare_traced_block(
-                    model, payload, compress, RequestModel.deserialize
-                )
+                if program:
+                    decoded, _ = prepare_program_block(
+                        model, payload, compress, program_cache
+                    )
+                else:
+                    tracer, _ = prepare_traced_block(
+                        model, payload, compress, RequestModel.deserialize
+                    )
                 connection.send(("READY", args.rank))
             except Exception as exception:
                 connection.send(("ERROR", _format(exception)))
@@ -152,7 +168,10 @@ def main() -> int:
             # same gathered tensors, and it is the one that answers the client.
             abort.arm()
             try:
-                execute_traced_block(tracer, dtype)
+                if program:
+                    execute_program_block(model, decoded, dtype)
+                else:
+                    execute_traced_block(tracer, dtype)
                 connection.send(("DONE",))
             except AbortedError:
                 # Every rank raised this on the same iteration; the group is
@@ -180,6 +199,10 @@ def _await_go(connection: Channel) -> bool:
 
 
 def _format(exception: BaseException) -> str:
+    # A rejected request (a program that failed verification) is a sentence
+    # with no frame of the caller's in it; rank 0 passes this text on.
+    if isinstance(exception, RequestError):
+        return str(exception)
     return "".join(
         traceback.format_exception(type(exception), exception, exception.__traceback__)
     )

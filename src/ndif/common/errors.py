@@ -71,6 +71,25 @@ class ArchitectureMismatchError(RequestError):
         )
 
 
+class ProgramVerificationError(RequestError):
+    """A ``program_ir`` request that decoded but failed the server's checks.
+
+    The verifier (``verify_program``, ``verify_module_ir``) or the binding
+    check (``validate_request_bindings``) refused it before anything touched
+    the model, or the executor refused its inputs once they were tokenized.
+    The cause's message already names the rule, phase and line, or the value
+    and what it needed; it is the whole report, since every frame under it is
+    the server's.
+    """
+
+    def __init__(self, cause: BaseException) -> None:
+        self.cause = cause
+        super().__init__(
+            f"The server refused your program ({cause}). Fix the program, its "
+            "inputs or its bindings and send it again."
+        )
+
+
 class UntrustedOnCPUError(RequestError):
     """An untrusted request reached a model that is not on a GPU.
 

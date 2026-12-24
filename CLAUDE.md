@@ -23,6 +23,11 @@ socket. Whether a model runs its own repo code is the model key's
 `NDIF_POSTGRES_URL`) client-supplied `tags` are honored and unspecified ones
 default to trusted — so a bare `just up` is unauthenticated **and** runs user code
 in-process. Send `tags: []` to exercise the runner path without Postgres.
+That boolean decides only for pickled traces: a `format="program_ir"` request
+carries no Python, is verified by the model actor before it runs, and runs
+in-process for any caller (tensor-parallel actors refuse it for now);
+`NDIF_ALLOW_TRUSTED_PICKLE=0` sends every pickled trace, trusted or not, to a
+runner.
 The sandbox is process separation, not a security boundary. Read
 [docs/concepts/sandbox-execution.md](docs/concepts/sandbox-execution.md) before
 changing or describing it.
