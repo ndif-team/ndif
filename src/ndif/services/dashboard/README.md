@@ -83,8 +83,10 @@ The monitor cron writes JSONL to `<data_dir>/logs/connected_*.log`,
 `models_*.log`, `cluster_*.log` and rotates on a 30-day window. The
 dashboard's monitor view reads these files directly.
 
-The FastAPI schedule routes also call `reconcile_once()` as a background task
-on every write so user edits don't wait for the next 2-min tick. A file
+The FastAPI schedule routes also schedule a debounced, single-flight
+`reconcile_once()` call after writes (default 5 s debounce via
+`NDIF_DASHBOARD_RECONCILE_DEBOUNCE_SECONDS`) so user edits coalesce instead of
+fanning out on bursts. A file
 lock around `reconcile_once` serializes concurrent runs (BG tasks + cron)
 so rapid edits can't race.
 

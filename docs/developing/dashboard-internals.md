@@ -225,8 +225,8 @@ full tracebacks stay in `models_*.log`.
 background task: `_reconcile_lock` around `_reconcile_locked`.
 
 `_reconcile_lock` is a **blocking** exclusive flock on `.reconcile.state.json.lock` —
-blocking because each schedule write queues its own background reconcile while the
-2-minute cron runs alongside, and unserialized passes would read the same stale
+blocking because schedule-triggered background reconciles and the 2-minute cron
+run alongside each other, and unserialized passes would read the same stale
 `prev_model_keys` and leak deployments or drop evictions. The critical section spans
 read-diff-act-write including the deploy/evict RPCs, so it can be held for tens of
 seconds, and indefinitely when the Ray client has died under an RPC. So the cron
@@ -243,12 +243,14 @@ prev_keys = set(state.get("prev_model_keys") or [])
 to_evict = sorted(prev_keys - set(new_keys))
 hot_keys = _fetch_hot_model_keys()            # live, via Ray
 to_deploy_events = [ev for mk, ev in new_keys.items()
-                    if mk not in prev_keys or mk not in hot_keys]
+                    if mk not in hot_keys]
 ```
 
-`_fetch_hot_model_keys` returns `None` on any Ray-side error, and `None` skips the
-pass unless `--force` — acting blind would make every scheduled model look drifted
-and stack a second pinned replica on the one already serving.
+`_fetch_hot_model_keys` returns keys that already have a pinned `HOT` or
+in-flight `DEPLOYING` replica (excluding unpinned replicas, which LRU can still
+evict), and returns `None` on any Ray-side error. `None` skips the pass unless
+`--force` — acting blind would make every scheduled model look drifted and stack
+a second pinned replica on the one already serving.
 
 Then: evict first, one `deploy(specs, sync=False)` (additive — `sync` would evict
 everything not in the list, fighting ad-hoc deploys), and persist state even if
@@ -258,8 +260,12 @@ failures go to Discord via the `schedule_failed` template; successful specs are
 mirrored into the autocomplete cache. `_spec_from_event` holds the schedule's policy:
 `pinned=True`, plus the entry's `trust_remote_code`.
 
-`_trigger_reconcile` (`src/ndif/services/dashboard/backend/routers/schedule.py`)
-imports `reconcile_once` lazily (it pulls in Ray and nnsight) and swallows every
+`_schedule_reconcile` (`src/ndif/services/dashboard/backend/routers/schedule.py`)
+debounces and coalesces schedule writes into a single trailing
+`_trigger_reconcile` call (configurable via
+`NDIF_DASHBOARD_RECONCILE_DEBOUNCE_SECONDS`, default 5 s) so a burst of edits
+runs one reconcile pass instead of N. `_trigger_reconcile` imports
+`reconcile_once` lazily (it pulls in Ray and nnsight) and swallows every
 exception with a logged traceback — a failed background reconcile must not turn a
 successful schedule write into a 500, and the cron retries.
 

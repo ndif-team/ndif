@@ -83,15 +83,14 @@ def _save_state(state_path: Path, state: dict) -> None:
 
 
 def _fetch_hot_model_keys() -> Optional[set[str]]:
-    """Return the set of model_keys currently HOT according to the controller.
+    """Return model_keys already satisfied by a pinned HOT or DEPLOYING replica.
 
     Reads live from the controller via Ray rather than the API service's
-    Redis-cached ``/status`` (TTL ``NDIF_STATUS_TTL_S``, 60s). The cached
-    path was racey: during a brief actor restart or before the cache
-    refreshed, a pinned model would falsely look like it had drifted out
-    of HOT, and the additive deploy below would stack another pinned
-    replica on top of the one already serving. ``None`` on Ray-side error
-    → callers treat as "unknown" and lean toward re-deploying.
+    Redis-cached ``/status`` (TTL ``NDIF_STATUS_TTL_S``, 60s). Unpinned
+    replicas are excluded because LRU can still evict them, while early
+    Ray-only ``DEPLOYING`` entries (before placement metadata is merged) are
+    included so back-to-back passes do not stack duplicate replicas. Returns
+    ``None`` on Ray-side error so callers skip the pass unless ``--force``.
     """
     from ..backend import ndif_client
 
@@ -102,11 +101,26 @@ def _fetch_hot_model_keys() -> Optional[set[str]]:
         return None
 
     deps = data.get("deployments") or {}
-    return {
-        v["model_key"]
-        for v in deps.values()
-        if v.get("deployment_level") == "HOT" and v.get("model_key")
-    }
+    satisfied: set[str] = set()
+    for app_name, v in deps.items():
+        # Unpinned replicas remain evictable by LRU, so they do not satisfy a
+        # pinned schedule entry. Early Ray-only DEPLOYING entries omit ``pinned``
+        # until the controller merges placement metadata; treat those as
+        # satisfied so back-to-back passes do not stack duplicate replicas.
+        if v.get("pinned") is False:
+            continue
+        level = v.get("deployment_level")
+        if level == "HOT" or (
+            level is None and v.get("application_state") == "DEPLOYING"
+        ):
+            mk = v.get("model_key")
+            if not mk and ":ModelActor:" in app_name:
+                mk = app_name.split(":ModelActor:", 1)[1]
+            elif not mk and app_name.startswith("ModelActor:"):
+                mk = app_name[len("ModelActor:"):]
+            if mk:
+                satisfied.add(mk)
+    return satisfied
 
 
 def _notify_failures(failed: list[dict]) -> None:
@@ -229,7 +243,7 @@ def _reconcile_locked(settings, *, force: bool) -> dict:
     else:
         to_deploy_events = [
             ev for mk, ev in new_keys.items()
-            if mk not in prev_keys or mk not in hot_keys
+            if mk not in hot_keys
         ]
 
     if not to_evict and not to_deploy_events:
