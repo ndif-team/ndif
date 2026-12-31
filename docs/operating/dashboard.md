@@ -191,10 +191,11 @@ Each pass (`reconcile_once`), under an exclusive file lock:
    `model_key`; read `prev_model_keys` (what the last pass pushed) from
    `.reconcile.state.json`; read the controller's current HOT keys live over Ray.
 2. `to_evict = prev_keys - new_keys` → one `evict(model_keys=...)` call.
-3. `to_deploy = {k in new_keys if k not in prev_keys or k not in hot_keys}` → one
-   `deploy(specs, sync=False)` call. The second clause is drift recovery: a model
-   pushed before but no longer HOT (NDIF restarted, someone evicted it by hand)
-   is redeployed.
+3. `to_deploy = {k in new_keys if k not in hot_keys}` → one
+   `deploy(specs, sync=False)` call, where `hot_keys` covers models that already
+   have a pinned `HOT` or in-flight `DEPLOYING` replica (unpinned `HOT` replicas
+   still trigger a pinned deploy). This handles both new entries and drift
+   recovery without stacking duplicates on models already pinned or loading.
 4. Write each event's deploy status back (`last_status` / `last_error`), persist
    the new active set, Discord-notify failures, and mirror successful specs into
    the autocomplete cache.
@@ -205,8 +206,10 @@ and stack a second pinned replica on the one already serving.
 `python -m ndif.services.dashboard.jobs.reconcile --force` bypasses that guard
 and re-pushes every active entry.
 
-Schedule writes don't wait for the next tick: every create/update/delete queues a
-reconcile as a FastAPI background task.
+Schedule writes don't wait for the next tick: create/update/delete schedule a
+debounced, single-flight background reconcile (default 5 s via
+`NDIF_DASHBOARD_RECONCILE_DEBOUNCE_SECONDS`) so a burst of edits coalesces into
+one pass.
 
 A deploy or evict over a Ray client that has died never returns, so the cron
 runs reconcile under `flock -n` (a tick that finds a run in progress exits) and

@@ -15,6 +15,8 @@ NDIF_DASHBOARD_DATA_DIR           base dir for logs / state / schedule
 NDIF_DASHBOARD_FRONTEND_DIST      built Vue frontend dir to serve
                                   (default: <package>/frontend/dist)
 NDIF_DASHBOARD_DEV_MODE           "true" disables auth (frontend dev only)
+NDIF_DASHBOARD_RECONCILE_DEBOUNCE_SECONDS  seconds to coalesce rapid schedule
+                                  writes before reconciling (default: 5.0)
 
 NDIF_RAY_ADDRESS                  inherited by the cli/lib calls (deploy /
                                   evict / restart / reconcile).
@@ -37,6 +39,7 @@ class Settings(BaseSettings):
     session_secret: str = Field(default="change-me-please-this-is-not-secure")
     session_ttl_days: int = Field(default=7)
     dev_mode: bool = Field(default=False)
+    reconcile_debounce_seconds: float = Field(default=5.0, ge=0.0)
 
     data_dir: Path = Field(default_factory=lambda: Path.home() / "ndif_dashboard")
     frontend_dist: Path = Field(

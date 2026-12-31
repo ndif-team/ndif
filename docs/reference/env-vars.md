@@ -220,6 +220,7 @@ editing that heredoc.
 | `NDIF_DASHBOARD_SESSION_SECRET` | `change-me-please-this-is-not-secure` | `Settings.session_secret` | Cookie-signing secret; rotating it ends every session. Set it before exposing the dashboard. |
 | `NDIF_DASHBOARD_SESSION_TTL_DAYS` | `7` | `Settings.session_ttl_days` | Session cookie lifetime. |
 | `NDIF_DASHBOARD_DEV_MODE` | `false` | `Settings.dev_mode` | **`true` bypasses auth on every route.** The dev compose sets it; remove it for any real deployment. |
+| `NDIF_DASHBOARD_RECONCILE_DEBOUNCE_SECONDS` | `5.0` | `Settings.reconcile_debounce_seconds` | Seconds to coalesce rapid schedule writes before triggering a background reconcile pass. |
 | `NDIF_DASHBOARD_DATA_DIR` | `~/ndif_dashboard` | `Settings.data_dir`; `src/ndif/services/dashboard/jobs/util.py` `DEFAULT_DATA_DIR`; `start.sh` | Root for `logs/`, `schedule.json`, `.reconcile.state.json`, `config.json`, `cache/`. |
 | `NDIF_DASHBOARD_FRONTEND_DIST` | `<package>/frontend/dist` | `Settings.frontend_dist` | Built Vue SPA directory to serve. |
 | `NDIF_DASHBOARD_MONITOR_URL` | `http://localhost:8001` | `start.sh` | What the monitor cron probes. Point it at the *public* URL so the probe covers DNS, TLS and the load balancer. |
